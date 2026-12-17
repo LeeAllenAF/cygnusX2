@@ -10,7 +10,7 @@ updated: 2026-12-17
 
 **Status: partly decided, nothing built.** Written 2026-12-17 from the person's goals for the rebuild, and from three surveys
 of Junk Synth (its model, its interface, its agent port). The person answered its questions the same day; see
-[decided](#decided-2026-12-17). Steps 1 and 2 of the order of work were built the same day: see
+[decided](#decided-2026-12-17). Steps 1, 2 and 3 of the order of work were built the same day: see
 [the core model](../rules/core-model.md) and [the engine](../rules/engine.md), which also say where they differ from this. Once confirmed, the parts become documents in `.claude/rules/` and the
 work is done in the order at the end. The agent port has its own proposal: [agent-port.md](agent-port.md).
 

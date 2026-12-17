@@ -2,27 +2,88 @@
 
 #include "core/Log.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace cygnus {
 
 namespace {
 
 constexpr int timerHz = 20;
 constexpr int metricsEvery = 10 * timerHz; // every ten seconds
+constexpr double bounceTail = 2.0;         // seconds after the last region, for releases and echoes
+
+const Author person = Author::person();
+
+// The first track that matches, or 0.
+template <typename Matches>
+std::uint64_t firstTrack(const Project& project, Matches&& matches)
+{
+    const auto found = std::find_if(project.tracks.begin(), project.tracks.end(), matches);
+    return found == project.tracks.end() ? 0 : found->id;
+}
+
+// A short figure for the synth to play, so there is something on the song's lane to hear and to bounce.
+Region demoRegion()
+{
+    Region region;
+    region.name = "Figure";
+    region.length = 2 * 4 * ticksPerQuarter; // two bars of 4/4
+    const int figure[] = { 60, 64, 67, 72, 67, 64, 60, 55 };
+    for (int i = 0; i < 8; ++i)
+        region.notes.push_back({ i * ticksPerQuarter, ticksPerQuarter / 2, figure[i], 0.8 });
+    return region;
+}
 
 } // namespace
 
 Studio::Studio(bool withDevices)
 {
-    history_.listen([this](const Change&) { engine_.update(project_); });
-    history_.apply({ AddTrack { 0, TrackKind::instrument, -1, "Synth", "test-synth" }, AddTrack { 0, TrackKind::instrument, -1, "Kit", "test-kit" } },
-                   Author { Author::Who::system, {} }, "The demo tracks");
+    if (withDevices)
+    {
+        // Music, not Documents: Windows may move Documents into a OneDrive that syncs while a take is being written, and on
+        // the first rig it was an employer's.
+        folder_ = juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile("CygnusX2").getChildFile("Projects").getChildFile("Untitled");
+        if (folder_.getChildFile("project.json").existsAsFile())
+        {
+            auto opened = files::open(folder_);
+            if (auto* loaded = std::get_if<files::Opened>(&opened))
+            {
+                project_ = std::move(loaded->project);
+                if (loaded->replayed > 0)
+                    say(juce::String(loaded->replayed) + " changes made before the app last stopped came back from the journal.");
+            }
+            else
+                say("The project could not be opened: " + juce::String(std::get<Error>(opened).message) + " A new one was started.");
+        }
+        journal_ = std::make_unique<files::Journal>(folder_);
+        loadAudio();
+    }
+
+    history_.listen([this](const Change& change) {
+        if (journal_)
+            journal_->record(change);
+        changed();
+    });
+
+    if (project_.tracks.empty())
+    {
+        auto figure = demoRegion();
+        figure.id = project_.nextId + 3; // after the three tracks
+        history_.apply({ AddTrack { 0, TrackKind::instrument, -1, "Synth", "test-synth" }, AddTrack { 0, TrackKind::instrument, -1, "Kit", "test-kit" },
+                         AddTrack { 0, TrackKind::audio, -1, "Audio", {} }, AddRegion { project_.nextId, figure, -1 } },
+                       Author { Author::Who::system, {} }, "The demo tracks");
+        if (folder_ != juce::File {})
+            save();
+    }
+    changed();
 
     if (withDevices)
     {
         const auto settings = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("CygnusX2").getChildFile("devices.xml");
         host_ = std::make_unique<io::AudioHost>(engine_, settings);
         problem_ = host_->open();
-        host_->setTrackToPlay(synthTrack);
+        host_->setTrackToPlay(synthTrack());
     }
     startTimerHz(timerHz);
 }
@@ -31,6 +92,24 @@ Studio::~Studio()
 {
     stopTimer();
     host_.reset(); // the device stops calling the engine before the engine goes
+    if (take_.open)
+        finishTake({ false, take_.start, take_.read, take_.channels });
+    save();
+}
+
+std::uint64_t Studio::synthTrack() const
+{
+    return firstTrack(project_, [](const Track& track) { return track.instrument == "test-synth"; });
+}
+
+std::uint64_t Studio::kitTrack() const
+{
+    return firstTrack(project_, [](const Track& track) { return track.instrument == "test-kit"; });
+}
+
+std::uint64_t Studio::audioTrack() const
+{
+    return firstTrack(project_, [](const Track& track) { return track.kind == TrackKind::audio; });
 }
 
 void Studio::playOrStop()
@@ -52,26 +131,291 @@ void Studio::toggleClick()
     engine_.setClick(click_);
 }
 
+void Studio::toggleRecording()
+{
+    if (folder_ == juce::File {})
+        return say("Recording needs a project folder, and the smoke test has none.");
+    engine_.setRecording(!engine_.readout().recording);
+}
+
+void Studio::toggleArmed(std::uint64_t track)
+{
+    if (const auto* found = project_.track(track))
+        history_.apply({ Set { Ref::track(track), "armed", !found->armed } }, person, found->armed ? "Disarm" : "Arm");
+}
+
+void Studio::toggleMonitor(std::uint64_t track)
+{
+    if (const auto* found = project_.track(track))
+        history_.apply({ Set { Ref::track(track), "monitor", !found->monitor } }, person, "Monitor");
+}
+
+void Studio::undo()
+{
+    const auto outcome = history_.undo();
+    say(outcome.ok ? juce::String("Undone.") : juce::String(outcome.error.message));
+}
+
+void Studio::redo()
+{
+    const auto outcome = history_.redo();
+    say(outcome.ok ? juce::String("Redone.") : juce::String(outcome.error.message));
+}
+
+void Studio::save()
+{
+    if (folder_ == juce::File {})
+        return;
+    if (const auto problem = files::save(project_, folder_))
+        say("Not saved: " + juce::String(problem->message));
+}
+
+void Studio::bounce(std::uint64_t id)
+{
+    const auto* track = project_.track(id);
+    if (track == nullptr || folder_ == juce::File {})
+        return;
+    if (track->regions.empty())
+        return say(juce::String(track->name) + " has no regions to bounce.");
+
+    // Each stretch where the track sounds becomes a file and a region of its own: silence between them is not written.
+    const auto& tempos = project_.time.tempos;
+    const auto sampleRate = engine_.readout().sampleRate;
+    const auto folder = files::audioFolder(folder_);
+    const auto name = track->name + " bounce";
+    auto next = project_.nextId;
+    const auto bounced = next++;
+    const auto index = static_cast<int>(std::find_if(project_.tracks.begin(), project_.tracks.end(), [&](const Track& t) { return t.id == id; }) - project_.tracks.begin()) + 1;
+    std::vector<Operation> operations { AddTrack { bounced, TrackKind::audio, index, name, {} } };
+    double seconds = 0.0;
+    for (const auto& span : engine::soundingSpans(project_, id, bounceTail))
+    {
+        const auto length = tempos.secondsAt(span.to) - tempos.secondsAt(span.from) + bounceTail;
+        auto rendered = std::make_shared<AudioData>(engine::renderTrack(project_, lookup(), id, span.from, length, sampleRate));
+        const auto file = files::freeFileName(folder, name);
+        if (const auto problem = files::writeAudio(folder.getChildFile(file), *rendered))
+            return say(juce::String(problem->message));
+        const Recording recording { next++, name, file, 2, sampleRate, rendered->frames() };
+        Region region;
+        region.id = next++;
+        region.name = name;
+        region.start = span.from;
+        region.recording = recording.id;
+        region.frames = recording.frames;
+        audio_[recording.id] = rendered;
+        operations.push_back(AddRecording { recording });
+        operations.push_back(AddRegion { bounced, region, -1 });
+        seconds += length;
+    }
+    const auto regions = (operations.size() - 1) / 2;
+    const auto outcome = history_.apply(std::move(operations), person, "Bounce " + track->name);
+    say(outcome.ok ? juce::String(name) + " is on a new audio track, in " + juce::String(regions) + (regions == 1 ? " region." : " regions.")
+                   : juce::String(outcome.error.message));
+    log::info("record", "bounced", { { "track", toText(Ref::track(id)) }, { "regions", static_cast<std::int64_t>(regions) }, { "seconds", seconds } });
+}
+
 void Studio::timerCallback()
 {
     engine_.tidy();
     if (engine_.needsUpdate())
-        engine_.update(project_); // the device changed
+        changed(); // the device changed
+
+    for (const auto& note : engine_.recordedNotes())
+        take_.notes.push_back(note);
+    for (const auto& event : engine_.recordEvents())
+    {
+        if (event.started)
+            startTake(event);
+        else if (take_.open)
+            finishTake(event);
+    }
+    if (take_.open)
+        drain(-1);
 
     // How the audio is doing, in the log, so an agent can tell without anyone listening.
     if (host_ && ++sinceMetrics_ >= metricsEvery)
     {
         sinceMetrics_ = 0;
         const auto readout = engine_.readout();
-        log::info("audio", "metrics",
-                  { { "load", static_cast<double>(readout.load) },
-                    { "peak_load", static_cast<double>(readout.peakLoad) },
-                    { "overloads", static_cast<std::int64_t>(readout.overloads) },
-                    { "blocks", static_cast<std::int64_t>(readout.blocks) },
-                    { "xruns", static_cast<std::int64_t>(host_->xruns()) },
-                    { "playing", readout.playing } });
+        std::vector<log::Field> fields { { "load", static_cast<double>(readout.load) },
+                                         { "peak_load", static_cast<double>(readout.peakLoad) },
+                                         { "overloads", static_cast<std::int64_t>(readout.overloads) },
+                                         { "blocks", static_cast<std::int64_t>(readout.blocks) },
+                                         { "capture_overruns", static_cast<std::int64_t>(readout.captureOverruns) },
+                                         { "playing", readout.playing },
+                                         { "recording", readout.recording } };
+        // A device that does not count its dropouts says -1: then there is no count to give, rather than a wrong one.
+        if (const auto xruns = host_->xruns(); xruns >= 0)
+            fields.push_back({ "xruns", static_cast<std::int64_t>(xruns) });
+        log::info("audio", "metrics", std::move(fields));
         engine_.resetPeak();
     }
+}
+
+void Studio::changed()
+{
+    for (const auto& problem : engine_.update(project_, lookup()))
+        say(juce::String(problem));
+}
+
+void Studio::loadAudio()
+{
+    for (const auto& recording : project_.recordings)
+    {
+        if (audio_.contains(recording.id))
+            continue;
+        auto read = files::readAudio(files::audioFolder(folder_).getChildFile(recording.file));
+        if (auto* data = std::get_if<std::shared_ptr<const AudioData>>(&read))
+            audio_[recording.id] = *data;
+        else
+            say(juce::String(std::get<Error>(read).message));
+    }
+}
+
+AudioLookup Studio::lookup()
+{
+    return [this](std::uint64_t recording) -> std::shared_ptr<const AudioData> {
+        const auto found = audio_.find(recording);
+        return found == audio_.end() ? nullptr : found->second;
+    };
+}
+
+void Studio::startTake(const engine::RecordEvent& event)
+{
+    take_ = {};
+    take_.open = true;
+    take_.start = event.ticks;
+    take_.channels = event.channels;
+    take_.read = event.frames;
+    const auto folder = files::audioFolder(folder_);
+    const auto sampleRate = engine_.readout().sampleRate;
+    for (const auto& track : project_.tracks)
+        if (track.armed && track.kind == TrackKind::audio && track.input < event.channels)
+        {
+            Writer writer;
+            writer.track = track.id;
+            writer.input = track.input;
+            writer.channels = std::min(track.inputChannels, event.channels - track.input);
+            writer.name = track.name + " take";
+            writer.file = std::make_unique<files::AudioFileWriter>(folder.getChildFile(files::freeFileName(folder, writer.name)), sampleRate, writer.channels);
+            take_.writers.push_back(std::move(writer));
+        }
+    say("Recording.");
+    log::info("record", "take_started", { { "ticks", event.ticks }, { "audio_tracks", static_cast<std::int64_t>(take_.writers.size()) }, { "inputs", static_cast<std::int64_t>(event.channels) } });
+}
+
+void Studio::drain(std::int64_t until)
+{
+    constexpr int chunk = 4096;
+    while (take_.channels > 0)
+    {
+        auto want = chunk;
+        if (until >= 0)
+            want = static_cast<int>(std::min<std::int64_t>(chunk, until - take_.read));
+        if (want <= 0)
+            break;
+        interleaved_.resize(static_cast<std::size_t>(want * take_.channels));
+        const auto got = engine_.readCapture(interleaved_.data(), want, take_.channels);
+        if (got == 0)
+            break;
+        // Each armed track gets its own inputs, out of the interleaved stream.
+        for (auto& writer : take_.writers)
+        {
+            planar_.resize(static_cast<std::size_t>(writer.channels));
+            std::vector<const float*> pointers;
+            for (int c = 0; c < writer.channels; ++c)
+            {
+                auto& channel = planar_[static_cast<std::size_t>(c)];
+                channel.resize(static_cast<std::size_t>(got));
+                for (int f = 0; f < got; ++f)
+                    channel[static_cast<std::size_t>(f)] = interleaved_[static_cast<std::size_t>(f * take_.channels + writer.input + c)];
+                pointers.push_back(channel.data());
+            }
+            writer.file->write(pointers.data(), got);
+        }
+        take_.read += got;
+    }
+}
+
+void Studio::finishTake(const engine::RecordEvent& event)
+{
+    drain(event.frames);
+    take_.open = false;
+    const auto start = static_cast<Ticks>(std::llround(take_.start));
+    const auto end = std::max(start + 1, static_cast<Ticks>(std::llround(event.ticks)));
+    auto next = project_.nextId;
+    std::vector<Operation> operations;
+
+    // Each armed audio track's file becomes a recording in the pool, and a region where the take began.
+    for (auto& writer : take_.writers)
+    {
+        writer.file->close();
+        if (writer.file->frames() == 0)
+            continue;
+        auto read = files::readAudio(writer.file->file());
+        if (!std::holds_alternative<std::shared_ptr<const AudioData>>(read))
+            continue;
+        const Recording recording { next++, writer.name, writer.file->file().getFileName().toStdString(), writer.channels,
+                                    std::get<std::shared_ptr<const AudioData>>(read)->sampleRate, writer.file->frames() };
+        audio_[recording.id] = std::get<std::shared_ptr<const AudioData>>(read);
+        Region region;
+        region.id = next++;
+        region.name = recording.name;
+        region.start = start;
+        region.recording = recording.id;
+        region.frames = recording.frames;
+        operations.push_back(AddRecording { recording });
+        operations.push_back(AddRegion { writer.track, region, -1 });
+    }
+
+    // Each armed instrument track's notes become a region of notes: every note on paired with the next off of its number.
+    for (const auto& track : project_.tracks)
+    {
+        if (!track.armed || track.kind != TrackKind::instrument)
+            continue;
+        Region region;
+        region.id = next;
+        region.start = start;
+        region.length = end - start;
+        std::map<int, std::pair<double, float>> held;
+        const auto close = [&](int number, double at) {
+            const auto [began, velocity] = held[number];
+            const auto from = std::max<Ticks>(0, static_cast<Ticks>(std::llround(began)) - start);
+            if (from < region.length)
+                region.notes.push_back({ from, std::max<Ticks>(1, static_cast<Ticks>(std::llround(at - began))), number,
+                                         std::clamp(std::round(static_cast<double>(velocity) * 1000.0) / 1000.0, 0.001, 1.0) });
+            held.erase(number);
+        };
+        for (const auto& note : take_.notes)
+        {
+            if (note.track != track.id)
+                continue;
+            if (held.contains(note.number))
+                close(note.number, note.ticks);
+            if (note.on)
+                held[note.number] = { note.ticks, note.velocity };
+        }
+        while (!held.empty())
+            close(held.begin()->first, static_cast<double>(end));
+        if (region.notes.empty())
+            continue;
+        std::sort(region.notes.begin(), region.notes.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.at < b.at; });
+        ++next;
+        operations.push_back(AddRegion { track.id, region, -1 });
+    }
+
+    take_.writers.clear();
+    take_.notes.clear();
+    if (operations.empty())
+        return say("Nothing was recorded: arm a track first.");
+    const auto outcome = history_.apply(std::move(operations), person, "Record");
+    say(outcome.ok ? juce::String("Recorded.") : juce::String(outcome.error.message));
+    log::info("record", "take_finished", { { "ticks", event.ticks }, { "applied", outcome.ok } });
+}
+
+void Studio::say(const juce::String& text)
+{
+    message_ = text;
 }
 
 } // namespace cygnus

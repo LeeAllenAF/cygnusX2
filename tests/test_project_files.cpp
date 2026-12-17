@@ -1,3 +1,4 @@
+#include "files/AudioFiles.h"
 #include "files/ProjectFiles.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -37,6 +38,19 @@ Project fullProject(History& history)
                     SetKey { 0, Key { 2, *scaleCalled("dorian") } },
                     Set { Ref::project(), "name", std::string { "Night drive" } } },
                   person, "Shape it");
+    Region notes;
+    notes.length = 1920;
+    notes.notes = { { 0, 240, 36, 1.0 }, { 960, 240, 38, 0.5 } };
+    Region take;
+    take.start = 960;
+    take.recording = 7; // the recording added in the same step, after the notes' region:6
+    take.offset = 100;
+    take.frames = 4000;
+    take.fadeOut = 200;
+    take.reversed = true;
+    history.apply({ AddRegion { 2, notes, -1 }, AddRecording { { 0, "Vocal take", "Vocal take 1.wav", 1, 44100.0, 5000 } }, AddRegion { 3, take, -1 },
+                    Set { Ref::track(3), "armed", true }, Set { Ref::track(3), "input", std::int64_t { 2 } } },
+                  person, "Regions");
     return history.project();
 }
 
@@ -93,6 +107,15 @@ TEST_CASE("Changes since the last save come back from the journal after a crash"
 
 TEST_CASE("Every operation is written and read back the same", "[files]")
 {
+    const auto take = [] {
+        Region region;
+        region.id = 11;
+        region.name = "Take";
+        region.recording = 10;
+        region.frames = 480;
+        region.fadeIn = 10;
+        return region;
+    };
     Track track;
     track.id = 7;
     track.name = "Lead";
@@ -111,7 +134,9 @@ TEST_CASE("Every operation is written and read back the same", "[files]")
         Set { Ref::group(8), "folded", true }, Set { Ref::track(7), "colour", std::int64_t { 0x123456 } },
         SetOutput { Ref::track(7), Ref::bus(9) }, SetSend { Ref::bus(9), 4, -3.0, false }, RemoveSend { Ref::track(7), 4 },
         SetMeter { 4, Meter { 5, 4 } }, RemoveMeter { 4 }, SetTempo { 960, 140.0 }, RemoveTempo { 960 },
-        SetKey { 1920, Key { 11, 13 } }, RemoveKey { 1920 },
+        SetKey { 1920, Key { 11, 13 } }, RemoveKey { 1920 }, AddRecording { { 10, "Take", "Take 1.wav", 2, 48000.0, 480 } },
+        RemoveRecording { 10 }, AddRegion { 7, take(), 0 }, RemoveRegion { 11 }, ReplaceRegion { take() }, MoveRegion { 11, 960, 7 },
+        SplitRegion { 11, 480, 12 },
     };
     REQUIRE(operations.size() == std::variant_size_v<Operation> + 3);
 
@@ -154,4 +179,28 @@ TEST_CASE("A project whose busses feed each other is not opened", "[files]")
     const auto read = files::projectFromJson(files::toJson(project));
     REQUIRE(std::holds_alternative<Error>(read));
     CHECK(std::get<Error>(read).message.find("comes back round") != std::string::npos);
+}
+
+TEST_CASE("Audio written to a WAV file reads back the same", "[files]")
+{
+    TemporaryFolder temporary;
+    REQUIRE(temporary.folder.createDirectory());
+    AudioData audio;
+    audio.sampleRate = 44100.0;
+    audio.channels = { std::vector<float>(1000), std::vector<float>(1000) };
+    for (int i = 0; i < 1000; ++i)
+    {
+        audio.channels[0][static_cast<std::size_t>(i)] = static_cast<float>(i) / 1000.0f;
+        audio.channels[1][static_cast<std::size_t>(i)] = -0.5f;
+    }
+    const auto file = temporary.folder.getChildFile(files::freeFileName(temporary.folder, "Test"));
+    CHECK(file.getFileName() == "Test 1.wav");
+    REQUIRE_FALSE(files::writeAudio(file, audio));
+    CHECK(files::freeFileName(temporary.folder, "Test") == "Test 2.wav");
+
+    const auto read = files::readAudio(file);
+    REQUIRE(std::holds_alternative<std::shared_ptr<const AudioData>>(read));
+    const auto& back = *std::get<std::shared_ptr<const AudioData>>(read);
+    CHECK(back.sampleRate == 44100.0);
+    CHECK(back.channels == audio.channels); // 32-bit float: every sample exactly
 }

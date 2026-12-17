@@ -10,21 +10,25 @@
 #include <chrono>
 #include <cmath>
 #include <numbers>
+#include <tuple>
+#include <utility>
 
 namespace cygnus::engine {
 
 // A track's instrument and grid, and what its fader last was: what outlasts a plan.
 struct TrackState
 {
+    TrackKind kind = TrackKind::instrument;
     std::string instrumentId;
     double sampleRate = 0.0;
     int maxBlock = 0;
     std::unique_ptr<Instrument> instrument;
-    Buffer instrumentOut;         // every channel of every output of the instrument
-    std::vector<Channels> points; // one for each output, into instrumentOut
+    Buffer source;                // what feeds the grid: the instrument's outputs, or an audio track's regions and input
+    std::vector<Channels> points; // the grid's input points, into source
     std::unique_ptr<Grid> grid;
     Buffer stereo;
     float lastLeft = 0.0f, lastRight = 0.0f;
+    std::array<bool, 128> sounding {}; // notes the track's regions started and have not ended
 };
 
 // A bus or the master: a stereo input, its grid, and what its fader last was.
@@ -47,6 +51,25 @@ struct Route
     bool preFader = false;
 };
 
+// An audio region, ready to play: where it starts in seconds, and its samples.
+struct AudioPlay
+{
+    double startSeconds = 0.0;
+    std::shared_ptr<const AudioData> data;
+    std::int64_t offset = 0, frames = 0, fadeIn = 0, fadeOut = 0;
+    float gain = 1.0f;
+    bool reversed = false;
+};
+
+// A note of a region starting or ending, on the song's time line.
+struct SequenceEvent
+{
+    Ticks at = 0;
+    std::uint8_t number = 0;
+    float velocity = 0.0f;
+    bool on = true;
+};
+
 struct TrackPlan
 {
     std::uint64_t id = 0;
@@ -55,6 +78,10 @@ struct TrackPlan
     bool audible = true;
     int output = -1;
     std::vector<Route> sends;
+    std::vector<AudioPlay> audio;          // an audio track's regions
+    std::vector<SequenceEvent> sequence;   // an instrument track's regions, as notes starting and ending, in time order
+    bool armed = false, monitor = false;
+    int input = 0, inputChannels = 2;
     std::array<Note, 256> notes {};
     int noteCount = 0;
 };
@@ -97,24 +124,38 @@ std::pair<float, float> balanced(double levelDb, double pan)
     return { gain * static_cast<float>(pan > 0.0 ? 1.0 - pan : 1.0), gain * static_cast<float>(pan < 0.0 ? 1.0 + pan : 1.0) };
 }
 
-std::shared_ptr<TrackState> makeTrackState(const std::string& instrumentId, double sampleRate, int maxBlock)
+// Seconds at a position between ticks.
+double secondsAt(const TempoMap& tempos, double ticks)
+{
+    const auto whole = static_cast<Ticks>(std::floor(ticks));
+    return tempos.secondsAt(whole) + (ticks - static_cast<double>(whole)) / static_cast<double>(ticksPerQuarter) * 60.0 / tempos.at(whole);
+}
+
+std::shared_ptr<TrackState> makeTrackState(TrackKind kind, const std::string& instrumentId, double sampleRate, int maxBlock)
 {
     auto state = std::make_shared<TrackState>();
+    state->kind = kind;
     state->instrumentId = instrumentId;
     state->sampleRate = sampleRate;
     state->maxBlock = maxBlock;
-    state->instrument = makeInstrument(instrumentId);
 
     std::vector<Port> points;
-    if (state->instrument)
+    if (kind == TrackKind::audio)
+    {
+        // An audio track's grid has one stereo point: its regions and, while monitoring, its input.
+        state->source = Buffer { 2, maxBlock };
+        state->points.push_back({ state->source.data(), 2 });
+        points.push_back({ "in", Signal::audio, 2 });
+    }
+    else if ((state->instrument = makeInstrument(instrumentId)))
     {
         state->instrument->prepare(sampleRate, maxBlock);
-        state->instrumentOut = Buffer { state->instrument->channelCount(), maxBlock };
+        state->source = Buffer { state->instrument->channelCount(), maxBlock };
         int at = 0;
         for (const auto& output : state->instrument->outputs())
         {
             points.push_back({ output.name, Signal::audio, output.channels });
-            state->points.push_back({ state->instrumentOut.data() + at, output.channels });
+            state->points.push_back({ state->source.data() + at, output.channels });
             at += output.channels;
         }
     }
@@ -172,6 +213,26 @@ std::vector<const Bus*> busOrder(const Project& project)
     return order;
 }
 
+// An instrument track's regions as notes starting and ending. At the same moment endings come first, so a note played again
+// starts again.
+std::vector<SequenceEvent> sequenceOf(const Track& track)
+{
+    std::vector<SequenceEvent> events;
+    for (const auto& region : track.regions)
+    {
+        const auto end = region.start + region.length;
+        for (const auto& note : region.notes)
+        {
+            const auto number = static_cast<std::uint8_t>(std::clamp(note.number, 0, 127));
+            const auto at = region.start + note.at;
+            events.push_back({ at, number, static_cast<float>(note.velocity), true });
+            events.push_back({ std::min(at + note.length, end), number, 0.0f, false });
+        }
+    }
+    std::sort(events.begin(), events.end(), [](const SequenceEvent& a, const SequenceEvent& b) { return a.at != b.at ? a.at < b.at : !a.on && b.on; });
+    return events;
+}
+
 void addScaled(const Buffer& from, Buffer& into, float gain, int samples)
 {
     for (int c = 0; c < 2; ++c)
@@ -183,9 +244,85 @@ void addScaled(const Buffer& from, Buffer& into, float gain, int samples)
     }
 }
 
+// Plays the part of an audio region that falls in a stretch, adding it into `into` from `offset`.
+void playRegion(const AudioPlay& play, double startSeconds, double deviceRate, Buffer& into, int offset, int samples)
+{
+    const auto& data = *play.data;
+    const auto step = data.sampleRate / deviceRate; // the recording's frames for each sample played
+    const auto first = (startSeconds - play.startSeconds) * data.sampleRate;
+    const auto frames = static_cast<double>(play.frames);
+    if (first >= frames || first + samples * step <= 0.0)
+        return;
+    const auto from = std::max(0, static_cast<int>(std::ceil(-first / step)));
+    const auto to = std::min(samples, static_cast<int>(std::ceil((frames - first) / step)));
+    const auto last = static_cast<double>(play.offset + play.frames - 1);
+    const auto stereo = data.channels.size() > 1;
+    for (int i = from; i < to; ++i)
+    {
+        const auto at = first + i * step; // frames into the region
+        auto fade = play.gain;
+        if (play.fadeIn > 0 && at < static_cast<double>(play.fadeIn))
+            fade *= static_cast<float>(at / static_cast<double>(play.fadeIn));
+        if (play.fadeOut > 0 && at > frames - static_cast<double>(play.fadeOut))
+            fade *= static_cast<float>((frames - at) / static_cast<double>(play.fadeOut));
+        const auto position = std::clamp(play.reversed ? static_cast<double>(play.offset) + frames - 1.0 - at : static_cast<double>(play.offset) + at,
+                                         static_cast<double>(play.offset), last);
+        const auto index = static_cast<std::size_t>(position);
+        const auto next = std::min(index + 1, static_cast<std::size_t>(last));
+        const auto part = static_cast<float>(position - static_cast<double>(index));
+        for (int c = 0; c < 2; ++c)
+        {
+            const auto& channel = data.channels[stereo ? static_cast<std::size_t>(c) : 0];
+            into.channel(c)[offset + i] += fade * (channel[index] + (channel[next] - channel[index]) * part);
+        }
+    }
+}
+
+// Sorts notes by when they fall, keeping the order of those at the same sample. In place: nothing is allocated.
+void sortByOffset(std::array<Note, 256>& notes, int count)
+{
+    for (int i = 1; i < count; ++i)
+        for (int j = i; j > 0 && notes[static_cast<std::size_t>(j - 1)].offset > notes[static_cast<std::size_t>(j)].offset; --j)
+            std::swap(notes[static_cast<std::size_t>(j - 1)], notes[static_cast<std::size_t>(j)]);
+}
+
+void addNote(TrackPlan& track, const Note& note)
+{
+    if (track.noteCount < static_cast<int>(track.notes.size()))
+        track.notes[static_cast<std::size_t>(track.noteCount++)] = note;
+}
+
 } // namespace
 
-Engine::Engine() = default;
+bool Engine::Capture::write(const float* const* inputs, int channels, int frames)
+{
+    const auto capacity = samples_.size();
+    const auto need = static_cast<std::size_t>(channels) * static_cast<std::size_t>(frames);
+    const auto at = write_.load(std::memory_order_relaxed);
+    if (capacity - (at - read_.load(std::memory_order_acquire)) < need)
+        return false;
+    for (int f = 0; f < frames; ++f)
+        for (int c = 0; c < channels; ++c)
+            samples_[(at + static_cast<std::size_t>(f * channels + c)) % capacity] = inputs[c][f];
+    write_.store(at + need, std::memory_order_release);
+    return true;
+}
+
+int Engine::Capture::read(float* into, int frames, int channels)
+{
+    if (channels <= 0)
+        return 0;
+    const auto capacity = samples_.size();
+    const auto at = read_.load(std::memory_order_relaxed);
+    const auto available = static_cast<int>((write_.load(std::memory_order_acquire) - at) / static_cast<std::size_t>(channels));
+    const auto count = std::min(frames, available);
+    for (std::size_t k = 0; k < static_cast<std::size_t>(count * channels); ++k)
+        into[k] = samples_[(at + k) % capacity];
+    read_.store(at + static_cast<std::size_t>(count * channels), std::memory_order_release);
+    return count;
+}
+
+Engine::Engine(bool offline) : offline_(offline) {}
 
 Engine::~Engine()
 {
@@ -200,10 +337,11 @@ void Engine::prepare(double sampleRate, int maxBlock)
     sampleRate_.store(sampleRate);
     maxBlock_.store(std::max(maxBlock, 1));
     needsUpdate_.store(true);
-    log::info("engine", "prepared", { { "sample_rate", sampleRate }, { "max_block", static_cast<std::int64_t>(maxBlock) } });
+    if (!offline_)
+        log::info("engine", "prepared", { { "sample_rate", sampleRate }, { "max_block", static_cast<std::int64_t>(maxBlock) } });
 }
 
-std::vector<std::string> Engine::update(const Project& project)
+std::vector<std::string> Engine::update(const Project& project, const AudioLookup& audio)
 {
     needsUpdate_.store(false);
     const auto sampleRate = sampleRate_.load();
@@ -248,10 +386,10 @@ std::vector<std::string> Engine::update(const Project& project)
     for (const auto& track : project.tracks)
     {
         auto state = tracks_.contains(track.id) ? tracks_[track.id] : nullptr;
-        if (!state || state->instrumentId != track.instrument || state->sampleRate != sampleRate || state->maxBlock != maxBlock)
+        if (!state || state->kind != track.kind || state->instrumentId != track.instrument || state->sampleRate != sampleRate || state->maxBlock != maxBlock)
         {
-            state = makeTrackState(track.instrument, sampleRate, maxBlock);
-            if (!track.instrument.empty() && !state->instrument)
+            state = makeTrackState(track.kind, track.instrument, sampleRate, maxBlock);
+            if (track.kind == TrackKind::instrument && !track.instrument.empty() && !state->instrument)
             {
                 problems.push_back(toText(Ref::track(track.id)) + " asks for the instrument \"" + track.instrument + "\", which does not exist.");
                 log::warn("engine", "unknown_instrument", { { "track", toText(Ref::track(track.id)) }, { "instrument", track.instrument } });
@@ -264,6 +402,25 @@ std::vector<std::string> Engine::update(const Project& project)
         std::tie(placed.left, placed.right) = balanced(track.strip.levelDb, track.strip.pan);
         placed.audible = !track.strip.mute && (!anySolo || track.strip.solo);
         routeOf(track.strip, placed.output, placed.sends);
+        placed.armed = track.armed;
+        placed.monitor = track.monitor;
+        placed.input = track.input;
+        placed.inputChannels = track.inputChannels;
+        if (track.kind == TrackKind::instrument)
+            placed.sequence = sequenceOf(track);
+        else
+            for (const auto& region : track.regions)
+            {
+                auto data = audio ? audio(region.recording) : nullptr;
+                if (!data || data->channels.empty())
+                {
+                    problems.push_back(toText(Ref::region(region.id)) + " plays " + toText(Ref::recording(region.recording)) + ", whose audio is not loaded.");
+                    log::warn("engine", "audio_missing", { { "region", toText(Ref::region(region.id)) }, { "recording", toText(Ref::recording(region.recording)) } });
+                    continue;
+                }
+                placed.audio.push_back({ project.time.tempos.secondsAt(region.start), std::move(data), region.offset, region.frames, region.fadeIn,
+                                         region.fadeOut, gainOf(region.gainDb), region.reversed });
+            }
         plan->tracks.push_back(std::move(placed));
     }
 
@@ -277,34 +434,17 @@ std::vector<std::string> Engine::update(const Project& project)
     busses_ = std::move(busses);
     // A plan the audio thread has not taken yet is still the message thread's, and can go.
     delete next_.exchange(plan.release(), std::memory_order_acq_rel);
-    log::debug("engine", "plan_made", { { "tracks", static_cast<std::int64_t>(project.tracks.size()) }, { "busses", static_cast<std::int64_t>(project.busses.size()) } });
+    if (!offline_)
+        log::debug("engine", "plan_made", { { "tracks", static_cast<std::int64_t>(project.tracks.size()) }, { "busses", static_cast<std::int64_t>(project.busses.size()) } });
     return problems;
 }
 
-void Engine::play()
-{
-    commands_.push({ Command::Kind::play });
-}
-
-void Engine::stop()
-{
-    commands_.push({ Command::Kind::stop });
-}
-
-void Engine::locate(Ticks ticks)
-{
-    commands_.push({ Command::Kind::locate, static_cast<double>(ticks) });
-}
-
-void Engine::setLoop(Ticks from, Ticks to, bool on)
-{
-    commands_.push({ Command::Kind::loop, static_cast<double>(from), static_cast<double>(to), on });
-}
-
-void Engine::setClick(bool on)
-{
-    commands_.push({ Command::Kind::click, 0.0, 0.0, on });
-}
+void Engine::play() { commands_.push({ Command::Kind::play }); }
+void Engine::stop() { commands_.push({ Command::Kind::stop }); }
+void Engine::locate(Ticks ticks) { commands_.push({ Command::Kind::locate, static_cast<double>(ticks) }); }
+void Engine::setLoop(Ticks from, Ticks to, bool on) { commands_.push({ Command::Kind::loop, static_cast<double>(from), static_cast<double>(to), on }); }
+void Engine::setClick(bool on) { commands_.push({ Command::Kind::click, 0.0, 0.0, on }); }
+void Engine::setRecording(bool on) { commands_.push({ Command::Kind::record, 0.0, 0.0, on }); }
 
 void Engine::note(std::uint64_t track, int number, float velocity, bool on)
 {
@@ -322,9 +462,31 @@ void Engine::tidy()
         delete *plan;
 }
 
+std::vector<RecordEvent> Engine::recordEvents()
+{
+    std::vector<RecordEvent> events;
+    while (const auto event = recordEvents_.pop())
+        events.push_back(*event);
+    return events;
+}
+
+std::vector<RecordedNote> Engine::recordedNotes()
+{
+    std::vector<RecordedNote> notes;
+    while (const auto note = recordedNotes_.pop())
+        notes.push_back(*note);
+    return notes;
+}
+
+int Engine::readCapture(float* into, int frames, int channels)
+{
+    return capture_.read(into, frames, channels);
+}
+
 Readout Engine::readout() const
 {
-    return { playing_.load(), ticks_.load(), load_.load(), peakLoad_.load(), overloads_.load(), blocks_.load(), sampleRate_.load(), maxBlock_.load() };
+    return { playing_.load(), recording_.load(), ticks_.load(), load_.load(), peakLoad_.load(), overloads_.load(), blocks_.load(), overruns_.load(),
+             sampleRate_.load(), maxBlock_.load() };
 }
 
 void Engine::handle(const Command& command)
@@ -332,22 +494,54 @@ void Engine::handle(const Command& command)
     switch (command.kind)
     {
         case Command::Kind::play: transport_.play(); break;
-        case Command::Kind::stop: transport_.stop(); break;
+        case Command::Kind::stop:
+            transport_.stop();
+            recordWanted_ = false; // stopping ends a take
+            break;
         case Command::Kind::locate: transport_.locate(command.from); break;
         case Command::Kind::loop: transport_.setLoop(command.from, command.to, command.on); break;
         case Command::Kind::click: click_.on = command.on; break;
+        case Command::Kind::record:
+            recordWanted_ = command.on;
+            if (command.on)
+                transport_.play();
+            break;
         case Command::Kind::note:
             if (current_ != nullptr)
                 for (auto& track : current_->tracks)
-                    if (track.id == command.track && track.noteCount < static_cast<int>(track.notes.size()))
-                        track.notes[static_cast<std::size_t>(track.noteCount++)] = { 0, command.number, command.velocity, command.on };
+                    if (track.id == command.track)
+                    {
+                        addNote(track, { 0, command.number, command.velocity, command.on });
+                        // Played while recording on an armed track, the note is kept, where it was played.
+                        if (track.armed && recordWanted_ && transport_.playing())
+                            recordedNotes_.push({ track.id, transport_.position(), command.number, command.velocity, command.on });
+                    }
             break;
     }
 }
 
-void Engine::process(float* const* outputs, int channels, int samples)
+void Engine::startOrStopTake(int inputChannels)
+{
+    const auto capturing = recordWanted_ && transport_.playing();
+    if (capturing && !takeOpen_)
+    {
+        takeOpen_ = true;
+        takeChannels_ = std::clamp(inputChannels, 0, captureChannels);
+        recordEvents_.push({ true, transport_.position(), captured_, takeChannels_ });
+    }
+    else if (!capturing && takeOpen_)
+    {
+        takeOpen_ = false;
+        // Stopping moves the playhead back, so the take ends where the last block did.
+        recordEvents_.push({ false, lastTicks_ >= 0.0 ? lastTicks_ : transport_.position(), captured_, takeChannels_ });
+    }
+}
+
+void Engine::process(const float* const* inputs, int inputChannels, float* const* outputs, int outputChannels, int samples)
 {
     const auto started = std::chrono::steady_clock::now();
+    if (inputs == nullptr)
+        inputChannels = 0;
 
     // A new plan, if one waits and the one playing can be handed back.
     if (next_.load(std::memory_order_acquire) != nullptr && !retired_.full())
@@ -363,19 +557,30 @@ void Engine::process(float* const* outputs, int channels, int samples)
         handle(*command);
     while (const auto command = midi_.pop())
         handle(*command);
+    startOrStopTake(inputChannels);
+
+    // The input, as it is, into the take.
+    if (takeOpen_ && takeChannels_ > 0)
+    {
+        if (capture_.write(inputs, takeChannels_, samples))
+            captured_ += samples;
+        else
+            overruns_.fetch_add(1, std::memory_order_relaxed);
+    }
 
     const auto sampleRate = sampleRate_.load(std::memory_order_relaxed);
     if (current_ == nullptr || current_->sampleRate != sampleRate)
     {
         // Until a plan made for this device arrives, silence.
-        for (int c = 0; c < channels; ++c)
+        for (int c = 0; c < outputChannels; ++c)
             std::fill_n(outputs[c], samples, 0.0f);
     }
     else
         for (int offset = 0; offset < samples; offset += current_->maxBlock)
-            render(outputs, channels, offset, std::min(current_->maxBlock, samples - offset));
+            render(inputs, inputChannels, outputs, outputChannels, offset, std::min(current_->maxBlock, samples - offset));
 
     playing_.store(transport_.playing(), std::memory_order_relaxed);
+    recording_.store(takeOpen_ || recordWanted_, std::memory_order_relaxed);
     ticks_.store(transport_.position(), std::memory_order_relaxed);
     const auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     const auto load = static_cast<float>(took * sampleRate / std::max(samples, 1));
@@ -387,31 +592,64 @@ void Engine::process(float* const* outputs, int channels, int samples)
     blocks_.fetch_add(1, std::memory_order_relaxed);
 }
 
-void Engine::render(float* const* outputs, int channels, int offset, int samples)
+void Engine::render(const float* const* inputs, int inputChannels, float* const* outputs, int outputChannels, int offset, int samples)
 {
     auto& plan = *current_;
-
-    // Time moves on; the click ticks with it, on every beat, the first of each bar higher.
     std::array<Stretch, 16> stretches {};
     const auto stretchCount = transport_.advance(samples, plan.tempos, stretches);
+
+    // Notes the regions started end when the music jumps (a loop, a new position) or stops.
+    const auto release = [&](int at) {
+        for (auto& track : plan.tracks)
+            for (std::size_t number = 0; number < track.state->sounding.size(); ++number)
+                if (std::exchange(track.state->sounding[number], false))
+                    addNote(track, { at, static_cast<std::uint8_t>(number), 0.0f, false });
+    };
+    if (stretchCount == 0 && wasPlaying_)
+        release(0);
+
+    // The regions' notes, on the samples where they fall; the click on every beat, the first of each bar higher.
     std::array<std::pair<int, bool>, 32> clicks {};
     std::size_t clickCount = 0;
-    if (click_.on)
-        for (std::size_t s = 0; s < stretchCount; ++s)
+    for (std::size_t s = 0; s < stretchCount; ++s)
+    {
+        const auto& stretch = stretches[s];
+        if (lastTicks_ >= 0.0 && std::abs(stretch.from - lastTicks_) > 1e-6)
+            release(stretch.offset);
+        lastTicks_ = stretch.to;
+        const auto perSample = (stretch.to - stretch.from) / stretch.samples;
+        const auto sampleOf = [&](double ticks) { return std::clamp(stretch.offset + static_cast<int>((ticks - stretch.from) / perSample), 0, samples - 1); };
+
+        for (auto& track : plan.tracks)
         {
-            const auto& stretch = stretches[s];
-            const auto perSample = (stretch.to - stretch.from) / stretch.samples;
-            const auto first = static_cast<Ticks>(std::ceil(stretch.from));
-            const auto at = plan.meters.position(first);
-            auto beat = at.tick == 0 ? first : plan.meters.ticksAt({ at.bar, at.beat, 0 }) + plan.meters.at(at.bar).beatLength();
+            const auto first = std::lower_bound(track.sequence.begin(), track.sequence.end(), stretch.from,
+                                                [](const SequenceEvent& event, double at) { return static_cast<double>(event.at) < at; });
+            for (auto event = first; event != track.sequence.end() && static_cast<double>(event->at) < stretch.to; ++event)
+            {
+                auto& sounding = track.state->sounding[event->number];
+                if (!event->on && !sounding)
+                    continue;
+                sounding = event->on;
+                addNote(track, { sampleOf(static_cast<double>(event->at)), event->number, event->velocity, event->on });
+            }
+        }
+
+        if (click_.on)
+        {
+            const auto firstTick = static_cast<Ticks>(std::ceil(stretch.from));
+            const auto at = plan.meters.position(firstTick);
+            auto beat = at.tick == 0 ? firstTick : plan.meters.ticksAt({ at.bar, at.beat, 0 }) + plan.meters.at(at.bar).beatLength();
             while (static_cast<double>(beat) < stretch.to && clickCount < clicks.size())
             {
                 const auto where = plan.meters.position(beat);
-                const auto sample = stretch.offset + static_cast<int>((static_cast<double>(beat) - stretch.from) / perSample);
-                clicks[clickCount++] = { std::min(sample, samples - 1), where.beat == 0 };
+                clicks[clickCount++] = { sampleOf(static_cast<double>(beat)), where.beat == 0 };
                 beat += plan.meters.at(where.bar).beatLength();
             }
         }
+    }
+    if (stretchCount == 0)
+        lastTicks_ = -1.0;
+    wasPlaying_ = stretchCount > 0;
 
     // Busses and the master start each block empty; tracks add into them.
     for (auto& bus : plan.busses)
@@ -445,7 +683,29 @@ void Engine::render(float* const* outputs, int channels, int offset, int samples
     {
         auto& state = *track.state;
         if (state.instrument)
-            state.instrument->render({ track.notes.data(), static_cast<std::size_t>(track.noteCount) }, state.instrumentOut.data(), samples);
+        {
+            sortByOffset(track.notes, track.noteCount);
+            state.instrument->render({ track.notes.data(), static_cast<std::size_t>(track.noteCount) }, state.source.data(), samples);
+        }
+        else
+        {
+            state.source.clear(samples);
+            for (std::size_t s = 0; s < stretchCount; ++s)
+            {
+                const auto startSeconds = secondsAt(plan.tempos, stretches[s].from);
+                for (const auto& play : track.audio)
+                    playRegion(play, startSeconds, plan.sampleRate, state.source, stretches[s].offset, stretches[s].samples);
+            }
+            // An armed audio track that monitors plays its input, mono to both sides.
+            if (track.armed && track.monitor && state.kind == TrackKind::audio)
+                for (int c = 0; c < 2; ++c)
+                {
+                    const auto channel = track.input + (track.inputChannels == 2 ? c : 0);
+                    if (channel < inputChannels)
+                        for (int i = 0; i < samples; ++i)
+                            state.source.channel(c)[i] += inputs[channel][offset + i];
+                }
+        }
         track.noteCount = 0;
         state.grid->process(state.points, { state.stereo.data(), 2 }, samples);
         strip(state.stereo, state.lastLeft, state.lastRight, track.left, track.right, track.audible, track.output, track.sends);
@@ -470,16 +730,16 @@ void Engine::render(float* const* outputs, int channels, int offset, int samples
 
     // The click, beside the music rather than through the master's fader.
     std::size_t nextClick = 0;
-    const auto sampleRate = static_cast<float>(plan.sampleRate);
+    const auto rate = static_cast<float>(plan.sampleRate);
     for (int i = 0; i < samples; ++i)
     {
-        if (nextClick < clickCount && clicks[nextClick].first == i)
+        while (nextClick < clickCount && clicks[nextClick].first == i)
         {
             const auto accent = clicks[nextClick++].second;
-            click_.length = static_cast<int>(0.03f * sampleRate);
+            click_.length = static_cast<int>(0.03f * rate);
             click_.left = click_.length;
             click_.phase = 0.0f;
-            click_.step = (accent ? 1500.0f : 1000.0f) / sampleRate;
+            click_.step = (accent ? 1500.0f : 1000.0f) / rate;
             click_.level = accent ? 0.35f : 0.22f;
         }
         if (click_.left > 0)
@@ -492,10 +752,10 @@ void Engine::render(float* const* outputs, int channels, int offset, int samples
         }
     }
 
-    for (int c = 0; c < channels; ++c)
+    for (int c = 0; c < outputChannels; ++c)
     {
         auto* out = outputs[c] + offset;
-        if (channels == 1)
+        if (outputChannels == 1)
             for (int i = 0; i < samples; ++i)
                 out[i] = 0.5f * (master.stereo.channel(0)[i] + master.stereo.channel(1)[i]);
         else if (c < 2)
@@ -503,6 +763,57 @@ void Engine::render(float* const* outputs, int channels, int offset, int samples
         else
             std::fill_n(out, samples, 0.0f);
     }
+}
+
+std::vector<Span> soundingSpans(const Project& project, std::uint64_t track, double tailSeconds)
+{
+    const auto* found = project.track(track);
+    if (found == nullptr)
+        return {};
+    std::vector<Span> spans;
+    for (const auto& region : found->regions)
+        spans.push_back({ region.start, project.endOf(*found, region) });
+    std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return a.from < b.from; });
+
+    std::vector<Span> joined;
+    const auto& tempos = project.time.tempos;
+    for (const auto& span : spans)
+    {
+        if (!joined.empty() && tempos.secondsAt(span.from) <= tempos.secondsAt(joined.back().to) + tailSeconds)
+            joined.back().to = std::max(joined.back().to, span.to);
+        else
+            joined.push_back(span);
+    }
+    return joined;
+}
+
+AudioData renderTrack(const Project& project, const AudioLookup& audio, std::uint64_t track, Ticks from, double seconds, double sampleRate)
+{
+    // The track alone: soloed, nothing armed.
+    auto alone = project;
+    for (auto& other : alone.tracks)
+    {
+        other.strip.solo = other.id == track;
+        other.armed = false;
+    }
+    constexpr int block = 512;
+    Engine engine { true };
+    engine.prepare(sampleRate, block);
+    engine.update(alone, audio);
+    engine.locate(from);
+    engine.play();
+
+    AudioData out;
+    out.sampleRate = sampleRate;
+    const auto total = static_cast<std::size_t>(std::ceil(std::max(seconds, 0.0) * sampleRate));
+    out.channels.assign(2, std::vector<float>(total));
+    for (std::size_t at = 0; at < total; at += block)
+    {
+        float* channels[2] = { out.channels[0].data() + at, out.channels[1].data() + at };
+        engine.process(nullptr, 0, channels, 2, static_cast<int>(std::min<std::size_t>(block, total - at)));
+        engine.tidy();
+    }
+    return out;
 }
 
 } // namespace cygnus::engine

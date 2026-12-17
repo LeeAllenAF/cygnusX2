@@ -86,9 +86,9 @@ def list_files():
 
 
 def is_agent_doc(path):
-    """Documents explain themselves, so they need no other document to cover them: those for agents, and those for people
-    in docs/."""
-    return path.endswith(".md") and (path.startswith((".claude/", PLAY, USER_DOCS)) or Path(path).name == CLAUDE_MD)
+    """Documents explain themselves, so they need no other document to cover them: those for agents, and those for people,
+    in docs/ and at the root (README.md, CONTRIBUTING.md and the like)."""
+    return path.endswith(".md") and (path.startswith((".claude/", PLAY, USER_DOCS)) or "/" not in path or Path(path).name == CLAUDE_MD)
 
 
 def read_frontmatter(path):

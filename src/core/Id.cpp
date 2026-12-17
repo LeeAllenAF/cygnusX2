@@ -7,7 +7,7 @@ namespace cygnus {
 
 namespace {
 
-constexpr std::array<std::string_view, 5> kindNames { "project", "master", "track", "group", "bus" };
+constexpr std::array<std::string_view, 7> kindNames { "project", "master", "track", "group", "bus", "recording", "region" };
 
 } // namespace
 

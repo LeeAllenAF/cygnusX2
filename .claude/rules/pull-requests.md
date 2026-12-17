@@ -4,10 +4,6 @@ description: What a change needs before it becomes a pull request - the checks, 
 context: development
 paths:
   - ".github/**"
-  - "CONTRIBUTING.md"
-  - "README.md"
-  - "SECURITY.md"
-  - "CODE_OF_CONDUCT.md"
   - "LICENSE"
   - ".claude/skills/finish-change/**"
   - ".claude/skills/improve/**"
@@ -46,6 +42,8 @@ build or the app. It works from the lessons, the telemetry in `build/telemetry/`
 | File | For |
 |---|---|
 | `README.md` | players: what CygnusX2 is, how to build it, and the way into the manual in `docs/using/` |
+
+These explain themselves, like the pages in `docs/`: changing one asks no change of this document.
 | `CONTRIBUTING.md` | every contributor: the rules that always hold, working with agents |
 | `SECURITY.md`, `CODE_OF_CONDUCT.md` | reporting problems privately, and how people treat each other |
 | `LICENSE` | AGPL-3.0, which every contribution is under |

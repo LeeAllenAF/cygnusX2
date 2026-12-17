@@ -47,7 +47,54 @@ struct Strip
     bool operator==(const Strip&) const = default;
 };
 
-// The unit of everything: an instrument or recordings, its grid, its strip. Its grid and its clips come later.
+// A take in the project's pool of audio: a file in the project's audio folder. Regions play stretches of it.
+struct Recording
+{
+    std::uint64_t id = 0;
+    std::string name;
+    std::string file; // its name in the project's audio folder, without a folder
+    int channels = 2;
+    double sampleRate = 48000.0;
+    std::int64_t frames = 0;
+
+    bool operator==(const Recording&) const = default;
+};
+
+// A note in a region, timed from the region's start.
+struct NoteEvent
+{
+    Ticks at = 0;
+    Ticks length = 0;
+    int number = 60;
+    double velocity = 0.8; // above 0, up to 1
+
+    bool operator==(const NoteEvent&) const = default;
+};
+
+// A piece of a track's song lane. On an audio track it plays a stretch of a recording; on an instrument track, notes.
+struct Region
+{
+    std::uint64_t id = 0;
+    std::string name;
+    Ticks start = 0;
+
+    // On an audio track. Frames are counted at the recording's own sample rate.
+    std::uint64_t recording = 0;
+    std::int64_t offset = 0; // where in the recording it starts
+    std::int64_t frames = 0; // how long it is
+    double gainDb = 0.0;
+    std::int64_t fadeIn = 0, fadeOut = 0;
+    bool reversed = false;
+
+    // On an instrument track.
+    Ticks length = 0;
+    std::vector<NoteEvent> notes; // in the order they start
+
+    bool operator==(const Region&) const = default;
+};
+
+// The unit of everything: an instrument or recordings, its grid, its strip, and its regions on the song's lane. Its clips
+// come later.
 struct Track
 {
     std::uint64_t id = 0;
@@ -57,6 +104,14 @@ struct Track
     std::uint32_t colour = 0; // 0xRRGGBB
     std::uint64_t group = 0;  // the group it is filed in, or 0
     Strip strip;
+    std::vector<Region> regions;
+
+    // Recording. An audio track records the interface's inputs from `input` (counted from 0), one or two of them; an
+    // instrument track records the notes played to it.
+    int input = 0;
+    int inputChannels = 2;
+    bool armed = false;   // records when recording starts
+    bool monitor = false; // an audio track plays its input through its grid while armed
 
     bool operator==(const Track&) const = default;
 };
@@ -101,7 +156,8 @@ struct Project
     std::vector<Group> groups;
     std::vector<Bus> busses; // in the order of the mixer
     Master master;
-    std::uint64_t nextId = 1; // only ever grows, so no id is used twice
+    std::vector<Recording> recordings; // the pool of audio
+    std::uint64_t nextId = 1;          // only ever grows, so no id is used twice
 
     bool operator==(const Project&) const = default;
 
@@ -123,6 +179,22 @@ struct Project
 
     // Whether a group is inside another, at any depth. A group is inside itself.
     bool within(std::uint64_t group, std::uint64_t outer) const;
+
+    Recording* recording(std::uint64_t id);
+    const Recording* recording(std::uint64_t id) const;
+
+    // A region, the track it is on, and its place there.
+    struct RegionPlace
+    {
+        Track* track = nullptr;
+        std::size_t index = 0;
+        Region& region() const { return track->regions[index]; }
+    };
+    std::optional<RegionPlace> region(std::uint64_t id);
+    std::optional<RegionPlace> region(std::uint64_t id) const;
+
+    // Where a region ends on the song's time line. An audio region's end in ticks moves with the tempo.
+    Ticks endOf(const Track& track, const Region& region) const;
 };
 
 } // namespace cygnus

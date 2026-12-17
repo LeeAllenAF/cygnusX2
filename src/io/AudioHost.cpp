@@ -22,9 +22,9 @@ AudioHost::~AudioHost()
 
 juce::String AudioHost::open()
 {
-    // No inputs yet: recording comes with audio tracks. Two outputs, the stereo pair the master plays to.
+    // Two inputs to record from to begin with, more if chosen in the settings; two outputs, the pair the master plays to.
     const auto saved = juce::XmlDocument::parse(settings_);
-    const auto problem = devices_.initialise(0, 2, saved.get(), true);
+    const auto problem = devices_.initialise(2, 2, saved.get(), true);
     devices_.addAudioCallback(this);
     devices_.addMidiInputDeviceCallback({}, this);
     devices_.addChangeListener(this);
@@ -60,11 +60,11 @@ int AudioHost::xruns()
     return device == nullptr ? 0 : device->getXRunCount();
 }
 
-void AudioHost::audioDeviceIOCallbackWithContext(const float* const*, int, float* const* outputs, int outputCount, int samples,
+void AudioHost::audioDeviceIOCallbackWithContext(const float* const* inputs, int inputCount, float* const* outputs, int outputCount, int samples,
                                                  const juce::AudioIODeviceCallbackContext&)
 {
     if (outputCount > 0)
-        engine_.process(outputs, outputCount, samples);
+        engine_.process(inputs, inputCount, outputs, outputCount, samples);
 }
 
 void AudioHost::audioDeviceAboutToStart(juce::AudioIODevice* device)
@@ -75,6 +75,8 @@ void AudioHost::audioDeviceAboutToStart(juce::AudioIODevice* device)
                 { "type", text(device->getTypeName()) },
                 { "sample_rate", device->getCurrentSampleRate() },
                 { "block", static_cast<std::int64_t>(device->getCurrentBufferSizeSamples()) },
+                { "inputs", static_cast<std::int64_t>(device->getActiveInputChannels().countNumberOfSetBits()) },
+                { "input_latency_ms", 1000.0 * device->getInputLatencyInSamples() / device->getCurrentSampleRate() },
                 { "output_latency_ms", 1000.0 * device->getOutputLatencyInSamples() / device->getCurrentSampleRate() } });
 }
 

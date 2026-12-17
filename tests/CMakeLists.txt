@@ -7,6 +7,7 @@ add_executable(cygnus_tests
     test_log.cpp
     test_operations.cpp
     test_project_files.cpp
+    test_regions.cpp
     test_time.cpp
     test_version.cpp)
 target_link_libraries(cygnus_tests PRIVATE cygnus_core cygnus_engine cygnus_files Catch2::Catch2WithMain)

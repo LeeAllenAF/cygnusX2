@@ -32,8 +32,27 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 - **States outlast plans:** `TrackState` (the instrument, its output buffer, its grid, the fader's last value) and
   `MixState` (a bus or the master) are kept by id. A change to the project reuses them, so a note that is sounding goes on.
   A new instrument, sample rate or block size makes a new state.
-- **Commands** from the message thread (`play`, `stop`, `locate`, `setLoop`, `setClick`, `note`) and notes from the MIDI
-  thread (`midiNote`) go through lock-free queues, one for each thread that sends.
+- **Commands** from the message thread (`play`, `stop`, `locate`, `setLoop`, `setClick`, `setRecording`, `note`) and notes
+  from the MIDI thread (`midiNote`) go through lock-free queues, one for each thread that sends.
+
+## Regions, recording and bouncing (step 3)
+
+- **Audio regions** play from the recordings' samples in memory (`AudioData`, found through an `AudioLookup` that the app
+  gives `update`). A region's start in seconds comes from the tempo map when the plan is made; each block finds where in the
+  region it is from the time line, so a jump or a loop lands in the right place. A recording at another sample rate is
+  played at the right speed, with linear interpolation. An audio track's grid has one stereo point: its regions and, while
+  armed and monitoring, its input.
+- **Regions of notes** become one sorted list of notes starting and ending (`SequenceEvent`). Each lands on the sample where
+  it falls in the block. Notes the regions started end when the music jumps or stops.
+- **Recording** captures the device's inputs, as they are, into a lock-free ring (`Capture`, ten seconds at 48 kHz for eight
+  inputs, made once). `RecordEvent`s say where a take starts and ends, in ticks and in captured frames; notes played to
+  armed instrument tracks while recording come out as `RecordedNote`s. The app (`Studio`) reads all three on its timer,
+  writes each armed audio track's inputs to its own WAV file as they arrive, and when the take ends makes recordings and
+  regions in one step of history, which undo takes back whole.
+- **Bounce**: `soundingSpans` finds where a track's regions sound, joining stretches less than the tail apart, and
+  `renderTrack` plays the track alone, soloed, through its grid and fader, faster than real time, into `AudioData` for each.
+  The app writes each to a file and puts them as regions on one new audio track, so silence between them is not written.
+  A bounce's engine is made `offline`, and keeps out of the log.
 
 | Part | File | What |
 |---|---|---|
@@ -44,7 +63,7 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 | Transport | `Transport.h`, `Transport.cpp` | playhead, where play started (stop returns there), the loop; splits a block at the loop's end |
 | The engine | `Engine.h`, `Engine.cpp` | plans, mixing, the click, metrics |
 | Devices | `src/io/AudioHost.*` | any audio output, MIDI from the inputs turned on in the settings |
-| The app's studio | `src/app/Studio.*` | the project, its history, the engine and the devices; the demo tracks; metrics into the log |
+| The app's studio | `src/app/Studio.*` | the project in `Music/CygnusX2/Projects/Untitled` with its journal, the recordings' audio, the engine and the devices; the demo tracks; recording takes and bouncing; metrics into the log |
 
 ## Rules
 
@@ -68,14 +87,18 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 | `engine` | `plan_made` (debug) | the project changed | tracks, busses |
 | `engine` | `unknown_instrument` | a track asks for an instrument that does not exist | track, instrument |
 | `audio` | `device_started`, `device_stopped`, `device_error`, `device_failed`, `devices_changed` | | device, type, sample_rate, block, output_latency_ms, midi_inputs, message |
-| `audio` | `metrics` | every 10 seconds while devices are open | load, peak_load, overloads, blocks, xruns, playing |
+| `audio` | `metrics` | every 10 seconds while devices are open | load, peak_load, overloads, blocks, capture_overruns, playing, recording, and xruns when the device counts them |
 | `app` | `started`, `stopped` | | version |
+| `engine` | `audio_missing` | a region plays a recording whose audio is not loaded | region, recording |
+| `record` | `take_started`, `take_finished`, `bounced` | | ticks, audio_tracks, inputs, applied, track, regions, seconds |
 
 ## Not yet
 
 - Grids in the project, and operations to edit them: the grid runs, tested with blocks built in code, but every grid is
   "through" for now.
-- Clips, regions and recording (step 3); sample-accurate MIDI timing (notes land at the start of the next block); tempo
-  changes inside a block (they wait for the next).
+- Clips and scenes; sample-accurate timing for notes played live (they land at the start of the next block; notes from
+  regions are exact); tempo changes inside a block (they wait for the next).
+- Recording: no count-in, punch or takes in a loop yet; no compensation for the interface's latency, so a take lands a few
+  milliseconds late; long recordings are held whole in memory to play; the files of undone takes stay in `audio/`.
 - Bus solo; the click on an output of its own.
 - The window is a stand-in: two demo tracks, the computer keys, and JUCE's own device settings.

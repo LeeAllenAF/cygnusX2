@@ -18,11 +18,25 @@ Step 1 of [the core proposal](../proposals/core.md), built on 2026-12-17. It mak
 |---|---|
 | `src/core/Id.h` | `Ref`: a kind and an id. Written as text, `"track:12"`, `"bus:3"`, `"master"`, `"project"`. One counter (`Project::nextId`) hands out ids for every kind; an id is never reused |
 | `src/core/Time.h` | `Ticks`, 960 a quarter note. `MeterMap` (changes at bars), `TempoMap` and `KeyMap` (changes at ticks), each a `Changes` list that always has a change at 0. `BarBeat`, counted from 0. The 18 scales of Junk Synth, saved by id (`"dorian"`) |
-| `src/core/Project.h` | `Project`: tracks (`instrument` or `audio`, each naming its instrument by id, such as `"test-synth"`) in track-list order, groups (organising only), busses in mixer order, the master. `Strip` and `Send` are what tracks and busses share in the mixer |
-| `src/core/Operation.h` | The 20 operations, and `applyTo(project, operation)`: it applies one, or refuses it and changes nothing. It returns the operation as done (new ids filled in) and the operations that undo it. `propertyRules()` lists what `Set` can change |
+| `src/core/Project.h` | `Project`: tracks (`instrument` or `audio`, each naming its instrument by id, such as `"test-synth"`) in track-list order, groups (organising only), busses in mixer order, the master, and the pool of `Recording`s. A track has `Region`s on its song lane and its recording settings (`input`, `inputChannels`, `armed`, `monitor`). `Strip` and `Send` are what tracks and busses share in the mixer |
+| `src/core/Audio.h` | `AudioData`, a recording's samples in memory, and `AudioLookup`, how the engine finds them |
+| `src/core/Operation.h` | The 27 operations, and `applyTo(project, operation)`: it applies one, or refuses it and changes nothing. It returns the operation as done (new ids filled in) and the operations that undo it. `propertyRules()` lists what `Set` can change |
 | `src/core/History.h` | The one way a project changes: `apply` (several operations, all or nothing), gestures that join one step, `undo`, `redo`, an agent's `beginTurn`/`endTurn`, `takeBack` of one author's latest step or turn, and listeners told every `Change` |
 | `src/core/Log.h` | The structured log: `log::info(area, event, fields)`, JSON lines, `MemorySink` for tests, `FileSink` that keeps its folder small |
 | `src/files/ProjectFiles.h` | Projects on disk, with JUCE's JSON: `save` and `open` a project folder (`project.json`, `journal.jsonl`, `audio/`), and the `Journal` that writes every change as it happens |
+| `src/files/AudioFiles.h` | The audio folder's 32-bit float WAV files: read, write whole, or write as a recording arrives |
+
+## Regions
+
+- **An audio region** on an audio track plays `frames` frames of a recording from `offset`, counted at the recording's own
+  sample rate. It starts at a position in ticks, but lasts a length of time: its end in ticks moves with the tempo
+  (`Project::endOf`). Gain, fades in frames, and playing backwards are its properties.
+- **A region of notes** on an instrument track lasts `length` ticks; its notes are timed from its start, in order, each
+  inside it.
+- **Operations:** `add-region` (with a whole region; it also undoes `remove-region`), `remove-region`, `replace-region` (a
+  trim, new notes), `move-region` (along the time line, or to a track of the same kind), `split-region` (the part after the
+  cut becomes a new region; a reversed region's parts keep what each plays), `add-recording` and `remove-recording`
+  (refused while a region plays it; the file stays on disk).
 
 Saving lives in `src/files`, not in the core as the proposal had it: the core uses no JUCE and has no JSON reader of its own.
 
@@ -36,13 +50,15 @@ Saving lives in `src/files`, not in the core as the proposal had it: the core us
   how to undo it. Add it to the JSON writer and reader in `src/files/ProjectJson.cpp`, and to the round-trip test.
 - **A new property** goes into `propertyRules()`, `property()` and `setProperty()`, with a test.
 - **Error codes are stable words**, which programs and agents test for:
-  - from `applyTo`: `not-found`, `exists`, `bad-value`, `out-of-range`, `unknown-property`, `would-loop`, `not-allowed`;
+  - from `applyTo`: `not-found`, `exists`, `bad-value`, `out-of-range`, `unknown-property`, `would-loop`, `not-allowed`, `in-use`;
   - from `History`: `changed-since`, `turn-open`, `no-turn`, `nothing-to-undo`, `nothing-to-redo`, `nothing-to-take-back`,
     `empty`;
-  - from `src/files`: `bad-file`, `newer`, `not-found`, `could-not-write`, `bad-journal`.
+  - from `src/files`: `bad-file`, `newer`, `not-found`, `could-not-write`, `bad-journal`, `bad-audio`.
 - **What is saved**: `project.json` says `"format": "cygnusx2-project"` and `"version": 1`. Ids and scales are saved as text.
   A change to what is saved raises the version, and the reader keeps reading every older one. A field added with a default
-  that means "as before", such as a track's `instrument`, needs no new version: the reader takes it as optional.
+  that means "as before", such as a track's `instrument`, `regions` or `armed`, or the project's `recordings`, needs no new
+  version: the reader takes it as optional. An audio region whose recording is missing from the pool is dropped on reading,
+  rather than the project failing to open.
 - **The core uses no JUCE.** It does not link it, so an include fails. `src/files` may.
 - **Never call `History` or the log from the audio thread.**
 - **Not `apply`:** the free function is `applyTo`. An `Operation` is a `std::variant`, so a call to `apply` also finds
@@ -61,7 +77,7 @@ Saving lives in `src/files`, not in the core as the proposal had it: the core us
 
 ## Not yet
 
-- Clips, regions, scenes, instruments and grids.
+- Clips and scenes, the live view's side; instruments beyond the test ones; grids in the project.
 - The app uses none of this yet: it installs no log sink, and opens no project. That comes with step 2.
 - `takeBack` keeps properties others set since, but refuses when a later change of structure stands in its way.
 - The journal writes one line a change, so a turned knob writes many. Buffering waits until telemetry shows it matters.

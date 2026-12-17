@@ -219,6 +219,76 @@ Strip readStrip(const juce::var& object)
     return strip;
 }
 
+juce::var recordingJson(const Recording& recording)
+{
+    return Object()
+        .set("id", refText(Ref::recording(recording.id)))
+        .set("name", text(recording.name))
+        .set("file", text(recording.file))
+        .set("channels", recording.channels)
+        .set("sampleRate", recording.sampleRate)
+        .set("frames", whole(recording.frames));
+}
+
+Recording readRecording(const juce::var& object)
+{
+    Recording recording;
+    recording.id = readId(object, "id", Kind::recording);
+    recording.name = readText(object, "name");
+    recording.file = readText(object, "file");
+    recording.channels = static_cast<int>(readWhole(object, "channels"));
+    recording.sampleRate = readNumber(object, "sampleRate");
+    recording.frames = readWhole(object, "frames");
+    return recording;
+}
+
+// A region writes only what its kind uses: a stretch of a recording, or notes.
+juce::var regionJson(const Region& region)
+{
+    Object object;
+    object.set("id", refText(Ref::region(region.id))).set("name", text(region.name)).set("start", whole(region.start)).set("gain", region.gainDb);
+    if (region.recording != 0)
+        object.set("recording", refText(Ref::recording(region.recording)))
+            .set("offset", whole(region.offset))
+            .set("frames", whole(region.frames))
+            .set("fadeIn", whole(region.fadeIn))
+            .set("fadeOut", whole(region.fadeOut))
+            .set("reversed", region.reversed);
+    else
+    {
+        juce::Array<juce::var> notes;
+        for (const auto& note : region.notes)
+            notes.add(Object().set("at", whole(note.at)).set("length", whole(note.length)).set("number", note.number).set("velocity", note.velocity));
+        object.set("length", whole(region.length)).set("notes", notes);
+    }
+    return object;
+}
+
+Region readRegion(const juce::var& object)
+{
+    Region region;
+    region.id = readId(object, "id", Kind::region);
+    region.name = readTextOr(object, "name", {});
+    region.start = readWhole(object, "start");
+    region.gainDb = object["gain"].isVoid() ? 0.0 : readNumber(object, "gain");
+    if (!object["recording"].isVoid())
+    {
+        region.recording = readId(object, "recording", Kind::recording);
+        region.offset = readWhole(object, "offset");
+        region.frames = readWhole(object, "frames");
+        region.fadeIn = readWholeOr(object, "fadeIn", 0);
+        region.fadeOut = readWholeOr(object, "fadeOut", 0);
+        region.reversed = !object["reversed"].isVoid() && readFlag(object, "reversed");
+    }
+    else
+    {
+        region.length = readWhole(object, "length");
+        for (const auto& note : readList(object, "notes"))
+            region.notes.push_back({ readWhole(note, "at"), readWhole(note, "length"), static_cast<int>(readWhole(note, "number")), readNumber(note, "velocity") });
+    }
+    return region;
+}
+
 juce::var trackJson(const Track& track)
 {
     return Object()
@@ -228,7 +298,17 @@ juce::var trackJson(const Track& track)
         .set("instrument", text(track.instrument))
         .set("colour", whole(track.colour))
         .set("group", idOrNull(Kind::group, track.group))
-        .set("strip", stripJson(track.strip));
+        .set("strip", stripJson(track.strip))
+        .set("regions", [&] {
+            juce::Array<juce::var> regions;
+            for (const auto& region : track.regions)
+                regions.add(regionJson(region));
+            return regions;
+        }())
+        .set("input", track.input)
+        .set("inputChannels", track.inputChannels)
+        .set("armed", track.armed)
+        .set("monitor", track.monitor);
 }
 
 Track readTrack(const juce::var& object)
@@ -241,6 +321,14 @@ Track readTrack(const juce::var& object)
     track.colour = static_cast<std::uint32_t>(readWhole(object, "colour") & 0xFFFFFF);
     track.group = readIdOrNone(object, "group", Kind::group);
     track.strip = readStrip(need(object, "strip"));
+    // Added after version 1 was first written, each with a default that means "as before".
+    if (!object["regions"].isVoid())
+        for (const auto& region : readList(object, "regions"))
+            track.regions.push_back(readRegion(region));
+    track.input = static_cast<int>(readWholeOr(object, "input", 0));
+    track.inputChannels = static_cast<int>(readWholeOr(object, "inputChannels", 2));
+    track.armed = !object["armed"].isVoid() && readFlag(object, "armed");
+    track.monitor = !object["monitor"].isVoid() && readFlag(object, "monitor");
     return track;
 }
 
@@ -290,7 +378,13 @@ void checkProject(Project& project)
 {
     std::vector<std::uint64_t> ids;
     for (const auto& track : project.tracks)
+    {
         ids.push_back(track.id);
+        for (const auto& region : track.regions)
+            ids.push_back(region.id);
+    }
+    for (const auto& recording : project.recordings)
+        ids.push_back(recording.id);
     for (const auto& group : project.groups)
         ids.push_back(group.id);
     for (const auto& bus : project.busses)
@@ -311,6 +405,8 @@ void checkProject(Project& project)
         if (track.group != 0 && project.group(track.group) == nullptr)
             track.group = 0;
         mend(track.strip);
+        // A region whose recording is missing from the pool cannot play: it goes, rather than the project failing to open.
+        std::erase_if(track.regions, [&](const Region& region) { return track.kind == TrackKind::audio && project.recording(region.recording) == nullptr; });
     }
     for (auto& bus : project.busses)
     {
@@ -368,6 +464,9 @@ Project readProject(const juce::var& json)
         project.tracks.push_back(readTrack(track));
     for (const auto& bus : readList(json, "busses"))
         project.busses.push_back(readBus(bus));
+    if (!json["recordings"].isVoid())
+        for (const auto& recording : readList(json, "recordings"))
+            project.recordings.push_back(readRecording(recording));
     project.master.levelDb = readNumber(need(json, "master"), "level");
 
     checkProject(project);
@@ -419,6 +518,22 @@ struct OperationWriter
         return named(op).set("at", whole(op.at)).set("root", op.key.root).set("scale", text(scales()[static_cast<std::size_t>(op.key.scale)].id));
     }
     juce::var operator()(const RemoveKey& op) const { return named(op).set("at", whole(op.at)); }
+    juce::var operator()(const AddRecording& op) const { return named(op).set("recording", recordingJson(op.recording)); }
+    juce::var operator()(const RemoveRecording& op) const { return named(op).set("id", refText(Ref::recording(op.id))); }
+    juce::var operator()(const AddRegion& op) const
+    {
+        return named(op).set("track", refText(Ref::track(op.track))).set("region", regionJson(op.region)).set("index", op.index);
+    }
+    juce::var operator()(const RemoveRegion& op) const { return named(op).set("id", refText(Ref::region(op.id))); }
+    juce::var operator()(const ReplaceRegion& op) const { return named(op).set("region", regionJson(op.region)); }
+    juce::var operator()(const MoveRegion& op) const
+    {
+        return named(op).set("id", refText(Ref::region(op.id))).set("start", whole(op.start)).set("track", idOrNull(Kind::track, op.track));
+    }
+    juce::var operator()(const SplitRegion& op) const
+    {
+        return named(op).set("id", refText(Ref::region(op.id))).set("at", whole(op.at)).set("newId", idOrNull(Kind::region, op.newId));
+    }
 
     template <typename Op>
     static Object named(const Op& op)
@@ -475,6 +590,20 @@ Operation readOperation(const juce::var& json)
         return SetKey { readWhole(json, "at"), readKey(json) };
     if (name == "remove-key")
         return RemoveKey { readWhole(json, "at") };
+    if (name == "add-recording")
+        return AddRecording { readRecording(need(json, "recording")) };
+    if (name == "remove-recording")
+        return RemoveRecording { readId(json, "id", Kind::recording) };
+    if (name == "add-region")
+        return AddRegion { readId(json, "track", Kind::track), readRegion(need(json, "region")), readIndexOr(json, "index", -1) };
+    if (name == "remove-region")
+        return RemoveRegion { readId(json, "id", Kind::region) };
+    if (name == "replace-region")
+        return ReplaceRegion { readRegion(need(json, "region")) };
+    if (name == "move-region")
+        return MoveRegion { readId(json, "id", Kind::region), readWhole(json, "start"), readIdOrNone(json, "track", Kind::track) };
+    if (name == "split-region")
+        return SplitRegion { readId(json, "id", Kind::region), readWhole(json, "at"), readIdOrNone(json, "newId", Kind::region) };
     bad("\"" + name + "\" is not an operation.");
 }
 
@@ -509,6 +638,12 @@ juce::var toJson(const Project& project)
         .set("groups", groups)
         .set("tracks", tracks)
         .set("busses", busses)
+        .set("recordings", [&] {
+            juce::Array<juce::var> recordings;
+            for (const auto& recording : project.recordings)
+                recordings.add(recordingJson(recording));
+            return recordings;
+        }())
         .set("master", Object().set("level", project.master.levelDb));
 }
 

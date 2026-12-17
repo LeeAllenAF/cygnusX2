@@ -65,6 +65,7 @@ the player said to the bandmate.
 | The log itself, `src/core/Log.h`: JSON lines, a sink in memory that tests read, and a file sink that keeps its folder to the limits above | built |
 | What the core logs: every change, refusal, undo and turn, and saving and opening (see [the core model](core-model.md#what-it-logs)) | built |
 | The app's log in `%LOCALAPPDATA%\CygnusX2\logs`, one file a run, with the devices, the engine and every change (see [the engine](engine.md#what-it-logs)) | built |
-| Audio metrics every 10 seconds: load, peak, overloads, xruns | built |
+| Audio metrics every 10 seconds: load, peak, overloads, xruns, recording and captured blocks lost | built |
+| Recording takes and bounces in the log | built |
 | A test that playing allocates nothing on the audio thread | built |
 | Metrics through the agent port, and a log that the window shows | not built: they come with the port and the interface |

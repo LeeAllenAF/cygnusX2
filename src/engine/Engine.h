@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Audio.h"
 #include "core/Project.h"
 #include "engine/Fifo.h"
 #include "engine/Transport.h"
@@ -21,16 +22,39 @@ struct MixState;
 struct Readout
 {
     bool playing = false;
+    bool recording = false;
     double ticks = 0.0;
     float load = 0.0f;     // the last block's time against its budget: 1 is all of it
     float peakLoad = 0.0f; // the highest since resetPeak()
     std::uint64_t overloads = 0; // blocks that took longer than their budget
     std::uint64_t blocks = 0;
+    std::uint64_t captureOverruns = 0; // recorded blocks lost because the message thread fell behind
     double sampleRate = 0.0;
     int maxBlock = 0;
 };
 
-// Plays a project: instruments into track grids, tracks into busses and the master, with the transport and the click.
+// When recording began or ended. `frames` counts every frame captured since the engine was made, so the message thread
+// knows where one take ends in the stream of captured input.
+struct RecordEvent
+{
+    bool started = true;
+    double ticks = 0.0;
+    std::int64_t frames = 0;
+    int channels = 0; // the input channels captured, interleaved
+};
+
+// A note played to an armed instrument track while recording, where it was played.
+struct RecordedNote
+{
+    std::uint64_t track = 0;
+    double ticks = 0.0;
+    std::uint8_t number = 0;
+    float velocity = 0.0f;
+    bool on = true;
+};
+
+// Plays a project: regions and played notes through instruments and track grids, tracks into busses and the master, with
+// the transport and the click; records the interface's inputs and played notes.
 //
 // The message thread makes a Plan from the project and hands it over through an atomic pointer; the audio thread takes it
 // at the start of a block and hands the old one back through a queue, for the message thread to free. So the audio thread
@@ -39,7 +63,11 @@ struct Readout
 class Engine
 {
 public:
-    Engine();
+    static constexpr int captureChannels = 8;     // the most inputs recorded at once
+    static constexpr int captureSeconds = 10;     // how far the message thread may fall behind while recording, at 48 kHz
+
+    // An offline engine, such as a bounce's, says nothing in the log: its "prepared" would read as the device changing.
+    explicit Engine(bool offline = false);
     ~Engine();
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
@@ -51,9 +79,9 @@ public:
     // Whether update() is wanted: after prepare(), until it has run.
     bool needsUpdate() const { return needsUpdate_.load(); }
 
-    // Makes what the audio thread plays from a project, on the message thread. Returns what cannot be played, such as an
-    // instrument that does not exist.
-    std::vector<std::string> update(const Project& project);
+    // Makes what the audio thread plays from a project, on the message thread, with the recordings' samples found through
+    // `audio`. Returns what cannot be played, such as an instrument that does not exist or a recording not loaded.
+    std::vector<std::string> update(const Project& project, const AudioLookup& audio = {});
 
     // From the message thread; the audio thread acts on them at its next block.
     void play();
@@ -61,19 +89,24 @@ public:
     void locate(Ticks ticks);
     void setLoop(Ticks from, Ticks to, bool on);
     void setClick(bool on);
+    void setRecording(bool on); // starts playing too, if stopped
     void note(std::uint64_t track, int number, float velocity, bool on);
 
     // From the thread that reads MIDI, and only that one.
     void midiNote(std::uint64_t track, int number, float velocity, bool on);
 
-    // On the message thread, often: frees what the audio thread has let go of.
+    // On the message thread, often: frees what the audio thread has let go of, and collects what was recorded.
     void tidy();
+    std::vector<RecordEvent> recordEvents();
+    std::vector<RecordedNote> recordedNotes();
+    // Up to `frames` frames of captured input, interleaved, `channels` a frame. Returns how many it read.
+    int readCapture(float* into, int frames, int channels);
 
     Readout readout() const;
     void resetPeak() { peakLoad_.store(0.0f); }
 
-    // On the audio thread: `samples` samples into the device's output channels.
-    void process(float* const* outputs, int channels, int samples);
+    // On the audio thread: `samples` samples from the device's inputs into its outputs.
+    void process(const float* const* inputs, int inputChannels, float* const* outputs, int outputChannels, int samples);
 
 private:
     struct Command
@@ -85,6 +118,7 @@ private:
             locate,
             loop,
             click,
+            record,
             note,
         };
         Kind kind = Kind::play;
@@ -95,9 +129,24 @@ private:
         float velocity = 0.0f;
     };
 
-    void handle(const Command& command);
-    void render(float* const* outputs, int channels, int offset, int samples);
+    // Input samples, captured on the audio thread and read on the message thread: one writer, one reader, never waiting.
+    class Capture
+    {
+    public:
+        explicit Capture(std::size_t capacity) : samples_(capacity) {}
+        bool write(const float* const* inputs, int channels, int frames);
+        int read(float* into, int frames, int channels);
 
+    private:
+        std::vector<float> samples_;
+        std::atomic<std::size_t> write_ { 0 }, read_ { 0 };
+    };
+
+    void handle(const Command& command);
+    void render(const float* const* inputs, int inputChannels, float* const* outputs, int outputChannels, int offset, int samples);
+    void startOrStopTake(int inputChannels);
+
+    bool offline_ = false;
     std::atomic<double> sampleRate_ { 48000.0 };
     std::atomic<int> maxBlock_ { 512 };
     std::atomic<bool> needsUpdate_ { true };
@@ -105,6 +154,9 @@ private:
     std::atomic<Plan*> next_ { nullptr };
     Fifo<Plan*, 64> retired_;
     Fifo<Command, 1024> commands_, midi_;
+    Fifo<RecordEvent, 64> recordEvents_;
+    Fifo<RecordedNote, 4096> recordedNotes_;
+    Capture capture_ { static_cast<std::size_t>(captureChannels * captureSeconds * 48000) };
 
     // The message thread's: what outlasts a plan, by id.
     std::map<std::uint64_t, std::shared_ptr<TrackState>> tracks_;
@@ -114,6 +166,12 @@ private:
     // The audio thread's.
     Plan* current_ = nullptr;
     Transport transport_;
+    double lastTicks_ = -1.0;   // where the last block ended, to notice a jump
+    bool wasPlaying_ = false;
+    bool recordWanted_ = false; // asked for
+    bool takeOpen_ = false;     // a take is being captured
+    int takeChannels_ = 0;
+    std::int64_t captured_ = 0;
     struct Click
     {
         bool on = false;
@@ -122,10 +180,25 @@ private:
     } click_;
 
     // Written by the audio thread, read by anyone.
-    std::atomic<bool> playing_ { false };
+    std::atomic<bool> playing_ { false }, recording_ { false };
     std::atomic<double> ticks_ { 0.0 };
     std::atomic<float> load_ { 0.0f }, peakLoad_ { 0.0f };
-    std::atomic<std::uint64_t> overloads_ { 0 }, blocks_ { 0 };
+    std::atomic<std::uint64_t> overloads_ { 0 }, blocks_ { 0 }, overruns_ { 0 };
 };
+
+// A stretch of the song's time line.
+struct Span
+{
+    Ticks from = 0;
+    Ticks to = 0;
+};
+
+// Where a track's regions sound: their stretches in time order, those less than `tailSeconds` apart joined, since what
+// rings on after one would run into the next.
+std::vector<Span> soundingSpans(const Project& project, std::uint64_t track, double tailSeconds);
+
+// Renders one track alone, through its grid and fader, from `from` for `seconds`, faster than real time: a bounce. The
+// result is stereo at `sampleRate`.
+AudioData renderTrack(const Project& project, const AudioLookup& audio, std::uint64_t track, Ticks from, double seconds, double sampleRate);
 
 } // namespace cygnus::engine

@@ -58,7 +58,8 @@ Skills and agents use Claude Code's own frontmatter: `name` and `description`, a
 No pull request is accepted while a document is out of date:
 
 1. **Every file is explained by a document.** A new file must match the `paths` of the document that explains it, or have a
-   document of its own. Documents for agents explain themselves.
+   document of its own. Documents explain themselves: those for agents, the pages in `docs/`, and the documents for people at
+   the root, such as the README.
 2. **A changed file means its documents are checked.** Read each document whose `paths` match what you changed, correct
    what is no longer true, and set `updated` to today. The date says you checked it against your change.
 3. **What cost you time goes into [lessons.md](../lessons.md).**

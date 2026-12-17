@@ -21,8 +21,9 @@ whether the port comes before the interface.
 
 Step 1 of the core's order of work (the model, time, operations and undo, the log, saving) was built on 2026-12-17 on the
 branch `core-model` and merged: see [the core model](rules/core-model.md). Step 2, the engine, was built the same day on the
-branch `engine`: see [the engine](rules/engine.md). Next, on the person's word: step 3, audio (recording, regions, bouncing),
-or grids in the project with operations to edit them.
+branch `engine`: see [the engine](rules/engine.md). Step 3, audio (recordings, regions, recording, bouncing), followed on
+the branch `audio`. Next, on the person's word: grids in the project with operations to edit them, clips and scenes, the
+agent port (step 4), or the design pass for the interface.
 
 ## 1. The CI, not started
 

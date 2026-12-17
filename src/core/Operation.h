@@ -142,9 +142,57 @@ struct RemoveKey
     Ticks at = 0;
 };
 
+// Puts a recording into the project's pool. Its file is already in the project's audio folder.
+struct AddRecording
+{
+    Recording recording; // id 0 for a new one
+};
+
+// Takes a recording out of the pool; refused while a region plays it. The file stays on disk.
+struct RemoveRecording
+{
+    std::uint64_t id = 0;
+};
+
+// Puts a region on a track's song lane: a stretch of a recording on an audio track, notes on an instrument track.
+struct AddRegion
+{
+    std::uint64_t track = 0;
+    Region region; // id 0 for a new one
+    int index = -1;
+};
+
+struct RemoveRegion
+{
+    std::uint64_t id = 0;
+};
+
+// Puts a region's whole content in place of what it was: a trim, new notes, an undo. Its id says which.
+struct ReplaceRegion
+{
+    Region region;
+};
+
+// Moves a region along the time line, and to another track of the same kind if one is given.
+struct MoveRegion
+{
+    std::uint64_t id = 0;
+    Ticks start = 0;
+    std::uint64_t track = 0; // 0 for the track it is on
+};
+
+// Cuts a region in two at a position inside it. The part after the cut becomes a new region.
+struct SplitRegion
+{
+    std::uint64_t id = 0;
+    Ticks at = 0;
+    std::uint64_t newId = 0; // 0 for a new one
+};
+
 using Operation = std::variant<AddTrack, RemoveTrack, RestoreTrack, MoveTrack, AddGroup, RemoveGroup, RestoreGroup, AddBus,
                                RemoveBus, RestoreBus, Set, SetOutput, SetSend, RemoveSend, SetMeter, RemoveMeter, SetTempo,
-                               RemoveTempo, SetKey, RemoveKey>;
+                               RemoveTempo, SetKey, RemoveKey, AddRecording, RemoveRecording, AddRegion, RemoveRegion,
+                               ReplaceRegion, MoveRegion, SplitRegion>;
 
 // "add-track", "set", "set-meter"...
 std::string_view operationName(const Operation& operation);

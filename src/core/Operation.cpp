@@ -4,15 +4,17 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <utility>
 
 namespace cygnus {
 
 namespace {
 
-constexpr std::array<std::string_view, 20> operationNames {
-    "add-track", "remove-track", "restore-track", "move-track",  "add-group",    "remove-group", "restore-group",
-    "add-bus",   "remove-bus",   "restore-bus",   "set",         "set-output",   "set-send",     "remove-send",
-    "set-meter", "remove-meter", "set-tempo",     "remove-tempo", "set-key",     "remove-key",
+constexpr std::array<std::string_view, 27> operationNames {
+    "add-track",     "remove-track",     "restore-track", "move-track",    "add-group",      "remove-group", "restore-group",
+    "add-bus",       "remove-bus",       "restore-bus",   "set",           "set-output",     "set-send",     "remove-send",
+    "set-meter",     "remove-meter",     "set-tempo",     "remove-tempo",  "set-key",        "remove-key",   "add-recording",
+    "remove-recording", "add-region",    "remove-region", "replace-region", "move-region",   "split-region",
 };
 static_assert(operationNames.size() == std::variant_size_v<Operation>, "every operation has a name");
 
@@ -86,7 +88,50 @@ std::optional<Error> checkLevel(double levelDb)
 
 bool takenId(const Project& project, std::uint64_t id)
 {
-    return project.track(id) != nullptr || project.group(id) != nullptr || project.bus(id) != nullptr;
+    return project.track(id) != nullptr || project.group(id) != nullptr || project.bus(id) != nullptr || project.recording(id) != nullptr
+           || project.region(id).has_value();
+}
+
+// A region fits its track: a stretch inside a recording on an audio track, notes inside it on an instrument track.
+std::optional<Error> checkRegion(const Project& project, const Track& track, const Region& region)
+{
+    if (region.start < 0)
+        return error("out-of-range", "A region starts at 0 or later.");
+    if (region.name.size() > longestName)
+        return error("out-of-range", "A name has at most 200 characters.");
+    if (region.gainDb < silentDb || region.gainDb > 24.0)
+        return error("out-of-range", "A region's gain is from -120 dB, which is silence, to +24 dB.");
+    if (track.kind == TrackKind::audio)
+    {
+        const auto* source = project.recording(region.recording);
+        if (source == nullptr)
+            return error("not-found", "A region on an audio track plays a recording, and there is no " + toText(Ref::recording(region.recording)) + ".");
+        if (!region.notes.empty() || region.length != 0)
+            return error("bad-value", "A region on an audio track plays a recording, not notes.");
+        if (region.offset < 0 || region.frames <= 0 || region.offset + region.frames > source->frames)
+            return error("out-of-range", "A region plays a stretch inside its recording, which has " + std::to_string(source->frames) + " frames.");
+        if (region.fadeIn < 0 || region.fadeOut < 0 || region.fadeIn + region.fadeOut > region.frames)
+            return error("out-of-range", "Fades are 0 or longer, and together no longer than the region.");
+        return std::nullopt;
+    }
+    if (region.recording != 0 || region.frames != 0 || region.reversed)
+        return error("bad-value", "A region on an instrument track holds notes, not a recording.");
+    if (region.length <= 0)
+        return error("out-of-range", "A region of notes is at least one tick long.");
+    for (const auto& note : region.notes)
+        if (note.at < 0 || note.at >= region.length || note.length <= 0 || note.number < 0 || note.number > 127 || !(note.velocity > 0.0)
+            || note.velocity > 1.0)
+            return error("bad-value", "A note starts inside its region, lasts a tick or more, is 0 to 127, and has a velocity above 0, up to 1.");
+    if (!std::is_sorted(region.notes.begin(), region.notes.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.at < b.at; }))
+        return error("bad-value", "A region's notes are listed in the order they start.");
+    return std::nullopt;
+}
+
+std::optional<Error> checkFileName(const std::string& file)
+{
+    if (file.empty() || file.size() > 255 || file == "." || file == ".." || file.find_first_of("/\\:") != std::string::npos)
+        return error("bad-value", "A recording's file is a name in the project's audio folder, with no folder of its own.");
+    return std::nullopt;
 }
 
 // A new id, or the one given if it is free. Ids are shared by every kind, so each names one thing only.
@@ -210,15 +255,70 @@ std::optional<Error> setProperty(Project& project, Ref target, const std::string
         return unknown();
     };
 
+    const auto whole = [&](int& into, int low, int high) -> std::optional<Error> {
+        const auto given = asWhole(value);
+        if (!given)
+            return wrongType("a whole number");
+        if (*given < low || *given > high)
+            return error("out-of-range", where + " is from " + std::to_string(low) + " to " + std::to_string(high) + ".");
+        into = static_cast<int>(*given);
+        return std::nullopt;
+    };
+
     switch (target.kind)
     {
         case Kind::project:
             return name == "name" ? text(project.name) : unknown();
         case Kind::master:
             return name == "level" ? level(project.master.levelDb) : unknown();
+        case Kind::recording:
+            return name == "name" ? text(project.recording(target.id)->name) : unknown();
+        case Kind::region:
+        {
+            const auto place = *project.region(target.id);
+            auto changed = place.region();
+            if (name == "name")
+            {
+                if (auto problem = text(changed.name))
+                    return problem;
+            }
+            else if (name == "gain")
+            {
+                const auto given = asNumber(value);
+                if (!given)
+                    return wrongType("a gain in dB");
+                changed.gainDb = *given;
+            }
+            else if (name == "fade-in" || name == "fade-out")
+            {
+                const auto given = asWhole(value);
+                if (!given)
+                    return wrongType("a length in frames");
+                (name == "fade-in" ? changed.fadeIn : changed.fadeOut) = *given;
+            }
+            else if (name == "reversed")
+            {
+                if (auto problem = flag(changed.reversed))
+                    return problem;
+            }
+            else
+                return unknown();
+            if (auto problem = checkRegion(project, *place.track, changed))
+                return problem;
+            place.region() = changed;
+            return std::nullopt;
+        }
         case Kind::track:
         {
             auto& track = *project.track(target.id);
+            if (name == "armed")
+                return flag(track.armed);
+            if (name == "monitor")
+                return flag(track.monitor);
+            if (name == "input")
+                return whole(track.input, 0, 63);
+            if (name == "input-channels")
+                return whole(track.inputChannels, 1, 2);
             if (name == "name")
                 return text(track.name);
             if (name == "colour")
@@ -584,6 +684,172 @@ struct Applier
             return refused("not-found", "No key changes at " + std::to_string(op.at) + ".");
         return applied(op, { SetKey { op.at, *before } });
     }
+
+    Applied operator()(const AddRecording& op) const
+    {
+        const auto id = idFor(project, op.recording.id);
+        if (!id)
+            return refused("exists", "The id " + std::to_string(op.recording.id) + " is taken.");
+        const auto& given = op.recording;
+        if (auto problem = checkName(given.name))
+            return { {}, {}, problem };
+        if (auto problem = checkFileName(given.file))
+            return { {}, {}, problem };
+        if (given.channels < 1 || given.channels > 8 || given.sampleRate < 8000.0 || given.sampleRate > 384000.0 || given.frames < 0)
+            return refused("out-of-range", "A recording has 1 to 8 channels, a sample rate from 8000 to 384000, and 0 frames or more.");
+        AddRecording done = op;
+        done.recording.id = *id;
+        project.recordings.push_back(done.recording);
+        project.nextId = std::max(project.nextId, *id + 1);
+        return applied(done, { RemoveRecording { *id } });
+    }
+
+    Applied operator()(const RemoveRecording& op) const
+    {
+        const auto index = indexOf(project.recordings, op.id);
+        if (index < 0)
+            return refused("not-found", notFound(Ref::recording(op.id)));
+        for (const auto& track : project.tracks)
+            for (const auto& region : track.regions)
+                if (region.recording == op.id)
+                    return refused("in-use", toText(Ref::region(region.id)) + " plays " + toText(Ref::recording(op.id)) + ".");
+        auto removed = project.recordings[static_cast<std::size_t>(index)];
+        project.recordings.erase(project.recordings.begin() + index);
+        return applied(op, { AddRecording { std::move(removed) } });
+    }
+
+    Applied operator()(const AddRegion& op) const
+    {
+        auto* track = project.track(op.track);
+        if (track == nullptr)
+            return refused("not-found", notFound(Ref::track(op.track)));
+        const auto id = idFor(project, op.region.id);
+        if (!id)
+            return refused("exists", "The id " + std::to_string(op.region.id) + " is taken.");
+        AddRegion done = op;
+        done.region.id = *id;
+        if (done.region.name.empty())
+        {
+            const auto* source = project.recording(done.region.recording);
+            done.region.name = source != nullptr ? source->name : track->name;
+        }
+        if (auto problem = checkRegion(project, *track, done.region))
+            return { {}, {}, problem };
+        done.index = placeFor(op.index, track->regions.size());
+        track->regions.insert(track->regions.begin() + done.index, done.region);
+        project.nextId = std::max(project.nextId, *id + 1);
+        return applied(done, { RemoveRegion { *id } });
+    }
+
+    Applied operator()(const RemoveRegion& op) const
+    {
+        const auto place = project.region(op.id);
+        if (!place)
+            return refused("not-found", notFound(Ref::region(op.id)));
+        auto removed = place->region();
+        place->track->regions.erase(place->track->regions.begin() + static_cast<std::ptrdiff_t>(place->index));
+        return applied(op, { AddRegion { place->track->id, std::move(removed), static_cast<int>(place->index) } });
+    }
+
+    Applied operator()(const ReplaceRegion& op) const
+    {
+        const auto place = project.region(op.region.id);
+        if (!place)
+            return refused("not-found", notFound(Ref::region(op.region.id)));
+        if (auto problem = checkRegion(project, *place->track, op.region))
+            return { {}, {}, problem };
+        auto before = std::exchange(place->region(), op.region);
+        return applied(op, { ReplaceRegion { std::move(before) } });
+    }
+
+    Applied operator()(const MoveRegion& op) const
+    {
+        const auto place = project.region(op.id);
+        if (!place)
+            return refused("not-found", notFound(Ref::region(op.id)));
+        if (op.start < 0)
+            return refused("out-of-range", "A region starts at 0 or later.");
+        auto* from = place->track;
+        auto* to = op.track == 0 ? from : project.track(op.track);
+        if (to == nullptr)
+            return refused("not-found", notFound(Ref::track(op.track)));
+        if (to->kind != from->kind)
+            return refused("bad-value", "A region moves only to a track of the same kind.");
+
+        MoveRegion done { op.id, op.start, to->id };
+        const MoveRegion undo { op.id, place->region().start, from->id };
+        if (to == from)
+            place->region().start = op.start;
+        else
+        {
+            auto moved = place->region();
+            moved.start = op.start;
+            from->regions.erase(from->regions.begin() + static_cast<std::ptrdiff_t>(place->index));
+            to->regions.push_back(std::move(moved));
+        }
+        return applied(done, { undo });
+    }
+
+    Applied operator()(const SplitRegion& op) const
+    {
+        const auto place = project.region(op.id);
+        if (!place)
+            return refused("not-found", notFound(Ref::region(op.id)));
+        const auto& track = *place->track;
+        const auto original = place->region();
+        if (op.at <= original.start || op.at >= project.endOf(track, original))
+            return refused("out-of-range", "A region is cut at a position inside it.");
+        const auto newId = idFor(project, op.newId);
+        if (!newId)
+            return refused("exists", "The id " + std::to_string(op.newId) + " is taken.");
+
+        auto first = original, second = original;
+        second.id = *newId;
+        second.start = op.at;
+        if (track.kind == TrackKind::audio)
+        {
+            // How far into the region the cut falls, in the recording's frames.
+            const auto& tempos = project.time.tempos;
+            const auto rate = project.recording(original.recording)->sampleRate;
+            const auto cut = std::clamp<std::int64_t>(std::llround((tempos.secondsAt(op.at) - tempos.secondsAt(original.start)) * rate), 1, original.frames - 1);
+            first.frames = cut;
+            second.frames = original.frames - cut;
+            // Played backwards, the first part of the time line holds the last frames of the stretch.
+            if (original.reversed)
+                first.offset = original.offset + original.frames - cut;
+            else
+                second.offset = original.offset + cut;
+            first.fadeOut = 0;
+            first.fadeIn = std::min(first.fadeIn, first.frames);
+            second.fadeIn = 0;
+            second.fadeOut = std::min(second.fadeOut, second.frames);
+        }
+        else
+        {
+            const auto cut = op.at - original.start;
+            first.length = cut;
+            second.length = original.length - cut;
+            first.notes.clear();
+            second.notes.clear();
+            for (auto note : original.notes)
+            {
+                if (note.at < cut)
+                {
+                    note.length = std::min(note.length, cut - note.at);
+                    first.notes.push_back(note);
+                }
+                else
+                {
+                    note.at -= cut;
+                    second.notes.push_back(note);
+                }
+            }
+        }
+        place->region() = first;
+        place->track->regions.insert(place->track->regions.begin() + static_cast<std::ptrdiff_t>(place->index) + 1, second);
+        project.nextId = std::max(project.nextId, *newId + 1);
+        return applied(SplitRegion { op.id, op.at, *newId }, { RemoveRegion { *newId }, ReplaceRegion { original } });
+    }
 };
 
 } // namespace
@@ -636,6 +902,16 @@ const std::vector<PropertyRule>& propertyRules()
         { Kind::group, "colour", "colour", "Its colour, 0xRRGGBB" },
         { Kind::group, "parent", "id", "The group it is in, or 0" },
         { Kind::group, "folded", "flag", "Whether it is folded in the track list" },
+        { Kind::track, "armed", "flag", "Whether it records when recording starts" },
+        { Kind::track, "monitor", "flag", "Whether an armed audio track plays its input" },
+        { Kind::track, "input", "number", "The first input of the interface an audio track records, from 0" },
+        { Kind::track, "input-channels", "number", "How many inputs an audio track records: 1 or 2" },
+        { Kind::recording, "name", "text", "Its name" },
+        { Kind::region, "name", "text", "Its name" },
+        { Kind::region, "gain", "number", "Its gain in dB: -120, silence, to +24" },
+        { Kind::region, "fade-in", "number", "An audio region's fade in, in frames" },
+        { Kind::region, "fade-out", "number", "An audio region's fade out, in frames" },
+        { Kind::region, "reversed", "flag", "Whether an audio region plays backwards" },
     };
     return rules;
 }
@@ -671,6 +947,14 @@ std::optional<Value> property(const Project& project, Ref target, std::string_vi
                     return Value { static_cast<std::int64_t>(track->group) };
                 if (name == "instrument")
                     return Value { track->instrument };
+                if (name == "armed")
+                    return Value { track->armed };
+                if (name == "monitor")
+                    return Value { track->monitor };
+                if (name == "input")
+                    return Value { static_cast<std::int64_t>(track->input) };
+                if (name == "input-channels")
+                    return Value { static_cast<std::int64_t>(track->inputChannels) };
                 return strip(track->strip);
             }
             return std::nullopt;
@@ -682,6 +966,26 @@ std::optional<Value> property(const Project& project, Ref target, std::string_vi
                 if (name == "colour")
                     return Value { static_cast<std::int64_t>(bus->colour) };
                 return strip(bus->strip);
+            }
+            return std::nullopt;
+        case Kind::recording:
+            if (const auto* source = project.recording(target.id); source != nullptr && name == "name")
+                return Value { source->name };
+            return std::nullopt;
+        case Kind::region:
+            if (const auto place = project.region(target.id))
+            {
+                const auto& region = place->region();
+                if (name == "name")
+                    return Value { region.name };
+                if (name == "gain")
+                    return Value { region.gainDb };
+                if (name == "fade-in")
+                    return Value { static_cast<std::int64_t>(region.fadeIn) };
+                if (name == "fade-out")
+                    return Value { static_cast<std::int64_t>(region.fadeOut) };
+                if (name == "reversed")
+                    return Value { region.reversed };
             }
             return std::nullopt;
         case Kind::group:

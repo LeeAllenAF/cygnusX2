@@ -11,6 +11,18 @@ Add an entry when something cost you time that a document or a tool could have s
 what would have saved the time. Reviewers fold each entry into the right document or tool and then delete it, so this
 stays short.
 
+### 2026-12-17: Documents was a company OneDrive
+
+JUCE's `userDocumentsDirectory` follows Windows' redirection; on the person's laptop Documents is their employer's OneDrive,
+so the first test project, and a 30 MB bounce, synced there. Projects now go in Music. Before writing anything a person
+makes, look at where the folder really is, and say where it went.
+
+### 2026-12-17: A rule covering the README made every change to it touch the rule
+
+`pull-requests.md` listed `README.md` in its `paths`, so every change to what players read also asked for a change to that
+rule, with nothing true to change in it. Documents for people at the root now explain themselves, like `docs/`. When a
+document's `paths` keep asking for edits that say nothing, narrow them.
+
 ### 2026-12-17: `apply(project, operation)` called `std::apply`
 
 An `Operation` is a `std::variant`, so argument-dependent lookup also finds `std::apply`, which won overload resolution
