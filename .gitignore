@@ -1,0 +1,29 @@
+# What a build makes
+/build/
+/out/
+/cmake-build-*/
+CMakeUserPresets.json
+compile_commands.json
+
+# Editors and systems
+/.vs/
+/.vscode/*
+!/.vscode/extensions.json
+!/.vscode/settings.json
+/.idea/
+*.user
+.DS_Store
+Thumbs.db
+
+# Tools
+node_modules/
+__pycache__/
+*.pyc
+
+# Keys and tokens live in the environment, never in the repository
+.env
+.env.*
+
+# Claude Code: each person's own settings and worktrees
+/.claude/settings.local.json
+/.claude/worktrees/

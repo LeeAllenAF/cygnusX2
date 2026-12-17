@@ -1,0 +1,53 @@
+name: Something is wrong
+description: A sound, a page, a crash or a test that does not do what it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you heard or saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: The steps from opening the app. If a set or sound is needed, attach it (zip it first).
+      placeholder: |
+        1. Open a new set
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which version
+      description: The release, or the commit you built (`git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: how
+    attributes:
+      label: How it runs
+      description: The app on its own, or a plugin in which DAW.
+  - type: input
+    id: gear
+    attributes:
+      label: Audio interface, driver and controllers
+      description: For example "Studio 68c on ASIO, MPK49". Write "none" if it happens without them.
+  - type: textarea
+    id: log
+    attributes:
+      label: What the app or a test printed
+      render: text

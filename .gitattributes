@@ -1,0 +1,3 @@
+# Git chooses the line endings of text on each system; scripts for macOS and Linux keep theirs everywhere.
+* text=auto
+*.sh text eol=lf

@@ -1,0 +1,37 @@
+{
+    "$schema": "https://json.schemastore.org/claude-code-settings.json",
+    "permissions": {
+        "allow": [
+            "Bash(python scripts/build.py *)",
+            "Bash(python scripts/check_docs.py *)",
+            "Bash(python scripts/worktree.py status *)",
+            "Bash(python scripts/worktree.py new *)",
+            "Bash(python scripts/worktree.py clear-build *)",
+            "Bash(python scripts/worktree.py remove *)",
+            "PowerShell(python scripts/build.py *)",
+            "PowerShell(python scripts/check_docs.py *)",
+            "PowerShell(python scripts/worktree.py status *)",
+            "PowerShell(python scripts/worktree.py new *)",
+            "PowerShell(python scripts/worktree.py clear-build *)",
+            "PowerShell(python scripts/worktree.py remove *)"
+        ],
+        "deny": [
+            "Read(./.env)",
+            "Read(./.env.*)"
+        ]
+    },
+    "hooks": {
+        "SessionStart": [
+            {
+                "matcher": "startup",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python \"$CLAUDE_PROJECT_DIR/scripts/worktree.py\" status --brief",
+                        "timeout": 20
+                    }
+                ]
+            }
+        ]
+    }
+}
