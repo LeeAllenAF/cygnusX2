@@ -30,9 +30,11 @@ Each document also loads by itself when you work on the files it explains.
 | make or remove a worktree, or end any task | [worktrees](.claude/rules/worktrees.md) |
 | finish a change, or open a pull request | [pull requests](.claude/rules/pull-requests.md) |
 | write or change anything in `.claude/` | [the documents](.claude/rules/agent-docs.md) |
+| write or change anything in `docs/`, the documentation for people | [user docs](.claude/rules/user-docs.md) |
+| are told about session notes, or continue earlier work | [session notes](.claude/rules/session-notes.md) |
 | are unsure which agent you are, or touch `play/` | [contexts](.claude/rules/contexts.md) |
 | lost time to something, or review how CygnusX2 is made | [lessons](.claude/lessons.md) |
-| are asked to continue, or start new work | [next](.claude/next.md): what was left unfinished |
+| are asked to continue, or start new work | [next](.claude/next.md): what was left unfinished, and proposals waiting |
 
 ## Always
 

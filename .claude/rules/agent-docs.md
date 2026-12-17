@@ -24,6 +24,10 @@ every change.
 - **`.claude/skills/<name>/SKILL.md`** are procedures an agent carries out, such as making and removing a worktree.
 - **`.claude/agents/<name>.md`** are reviewers with narrow tools, run as subagents.
 - **`.claude/lessons.md`** collects what cost agents time, for reviewers to fold into the documents and tools.
+- **`.claude/proposals/`** holds designs waiting for the person's word, with `status: proposed`. Once confirmed, what they
+  decide moves into the documents here.
+- **`docs/`** is the documentation for people, and for the agents that make music with them: how to use the app, the
+  hardware, later music itself. It has its own frontmatter and rules: [user docs](user-docs.md).
 
 Link with plain markdown links, never `@` imports: an import loads at start and defeats the purpose. A document that grows
 past about 150 lines is split, and the parts linked.
@@ -66,7 +70,7 @@ whether they are still true.
 ## The check
 
 ```bash
-python scripts/check_docs.py               # frontmatter, links, reachable from CLAUDE.md, every file explained, the line between contexts
+python scripts/check_docs.py               # frontmatter, links, reachable from CLAUDE.md, every file explained, the line between contexts, docs/
 python scripts/check_docs.py --base main   # also: each document whose paths match a changed file was updated
 python scripts/check_docs.py --report      # for reviewers: each document's date beside the newest commit to its files
 ```

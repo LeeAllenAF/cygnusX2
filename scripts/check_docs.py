@@ -6,6 +6,8 @@
     python scripts/check_docs.py --base main   also: every document that covers a file changed since main was updated too
     python scripts/check_docs.py --report      for reviewers: each document, its date, and the newest commit to what it covers
 
+It checks the documents for people in docs/ too: their frontmatter, links, and that each is reachable from docs/README.md.
+
 ctest runs the first form as the test agent_docs, so every build checks the structure.
 """
 
@@ -25,6 +27,15 @@ LESSONS = ".claude/lessons.md"
 SKILLS = ".claude/skills/"
 AGENTS = ".claude/agents/"
 PLAY = "play/"
+USER_DOCS = "docs/"
+USER_DOCS_INDEX = "docs/README.md"
+# The documents for people: what each says it is. A new section or kind is added here and in docs/README.md.
+USER_REQUIRED = ["title", "description", "section", "kind", "tags", "status", "updated"]
+SECTIONS = ["using", "hardware", "theory", "writing", "sound-design", "mixing", "mastering", "genres", "performance"]
+KINDS = ["overview", "concept", "guide", "reference", "device", "rig"]
+STATUSES = ["current", "draft", "planned"]
+DEVICE_REQUIRED = ["maker", "model", "device_type", "tried"]
+DEVICE_TYPES = ["keyboard", "controller", "pad-grid", "effect", "amp-modeller", "audio-interface", "synth", "drum-machine"]
 REQUIRED = ["name", "description", "context", "paths", "updated"]
 SKIPPED = ("build/", ".claude/worktrees/")
 LINK = re.compile(r"\[[^\]]*\]\(<?([^)>\s]+)>?\)")
@@ -47,6 +58,7 @@ def main():
     errors = []
     errors += check_frontmatter(docs, files)
     errors += check_lessons()
+    errors += check_user_docs(files)
     errors += check_skills_and_agents(files)
     errors += check_yaml(files)
     errors += check_play(files)
@@ -74,13 +86,19 @@ def list_files():
 
 
 def is_agent_doc(path):
-    """Documents for agents explain themselves, so they need no other document to cover them."""
-    return path.endswith(".md") and (path.startswith((".claude/", PLAY)) or Path(path).name == CLAUDE_MD)
+    """Documents explain themselves, so they need no other document to cover them: those for agents, and those for people
+    in docs/."""
+    return path.endswith(".md") and (path.startswith((".claude/", PLAY, USER_DOCS)) or Path(path).name == CLAUDE_MD)
 
 
 def read_frontmatter(path):
-    """The YAML frontmatter, in the small form these documents use: `key: value`, `key: []` and lists of `- item`."""
-    text = (ROOT / path).read_text(encoding="utf-8")
+    return read_frontmatter_at(ROOT / path)
+
+
+def read_frontmatter_at(path):
+    """The YAML frontmatter, in the small form these documents use: `key: value`, `key: []`, `key: [a, b]` and lists of
+    `- item`."""
+    text = Path(path).read_text(encoding="utf-8")
     if not text.startswith("---\n"):
         return None
     end = text.find("\n---", 4)
@@ -97,7 +115,10 @@ def read_frontmatter(path):
             continue
         if ":" in line:
             key, value = (part.strip() for part in line.split(":", 1))
-            fields[key] = [] if value == "[]" else (unquote(value) if value else [])
+            if value.startswith("[") and value.endswith("]"):
+                fields[key] = [unquote(item) for item in value[1:-1].split(",") if item.strip()]
+            else:
+                fields[key] = unquote(value) if value else []
     return fields
 
 
@@ -166,6 +187,42 @@ def check_lessons():
     return [f"{LESSONS} lacks {', '.join(missing)} in its frontmatter."] if missing else []
 
 
+def check_user_docs(files):
+    """The documents for people in docs/: what each is, and that a reader starting at docs/README.md can find it."""
+    errors, pages = [], [p for p in files if p.startswith(USER_DOCS) and p.endswith(".md")]
+    for path in pages:
+        fields = read_frontmatter(path)
+        if fields is None:
+            errors.append(f"{path} has no frontmatter. It starts with --- and the keys {', '.join(USER_REQUIRED)}.")
+            continue
+        missing = [key for key in USER_REQUIRED + (DEVICE_REQUIRED if fields.get("kind") == "device" else []) if key not in fields]
+        if missing:
+            errors.append(f"{path} lacks {', '.join(missing)} in its frontmatter.")
+            continue
+        for key, allowed in (("section", SECTIONS), ("kind", KINDS), ("status", STATUSES)):
+            if fields[key] not in allowed:
+                errors.append(f"{path}: {key} is \"{fields[key]}\"; it is one of {', '.join(allowed)} (see {USER_DOCS_INDEX}).")
+        if fields.get("kind") == "device" and fields.get("device_type") not in DEVICE_TYPES:
+            errors.append(f"{path}: device_type is one of {', '.join(DEVICE_TYPES)}.")
+        if not isinstance(fields["tags"], list) or not fields["tags"]:
+            errors.append(f"{path}: tags should be a list such as [delay, midi-clock].")
+        if not isinstance(fields["description"], str) or len(fields["description"]) < 30:
+            errors.append(f"{path}: the description should say in a sentence what it covers and when to read it.")
+        try:
+            date.fromisoformat(str(fields["updated"]))
+        except ValueError:
+            errors.append(f"{path}: updated should be a date such as {date.today().isoformat()}.")
+    seen, queue = {USER_DOCS_INDEX}, [USER_DOCS_INDEX] if USER_DOCS_INDEX in files else []
+    while queue:
+        found, _ = links_in(queue.pop())
+        for target in found:
+            if target.startswith(USER_DOCS) and target.endswith(".md") and target not in seen:
+                seen.add(target)
+                queue.append(target)
+    errors += [f"{path} cannot be reached from {USER_DOCS_INDEX} by following links." for path in pages if path not in seen]
+    return errors
+
+
 def check_skills_and_agents(files):
     errors = []
     for path in files:
@@ -187,7 +244,7 @@ def check_yaml(files):
     """Claude Code reads this frontmatter with a real YAML parser, which stops at an unquoted ": " or " #" inside a value."""
     errors = []
     for path in files:
-        if not (path.endswith(".md") and path.startswith(".claude/")):
+        if not (path.endswith(".md") and path.startswith((".claude/", USER_DOCS))):
             continue
         text = (ROOT / path).read_text(encoding="utf-8")
         end = text.find("\n---", 4) if text.startswith("---\n") else -1

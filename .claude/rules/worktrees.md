@@ -71,7 +71,9 @@ your build yourself either way.
 
 `python scripts/worktree.py status` lists every worktree with its branch, changes, whether main has it, its size and when it
 was last used, and the free disk. A hook in `.claude/settings.json` runs it at the start of every session, quietly unless
-there are worktrees or less than 15 GB is free. Every worktree made or removed is recorded in
+there are worktrees or less than 15 GB is free. The same settings hold the hooks of the
+[session notes](session-notes.md), which write to the main checkout so a removed worktree loses nothing. Every worktree made
+or removed is recorded in
 `build/telemetry/worktrees.jsonl`, with the disk it freed.
 
 The [worktree skill](../skills/worktree/SKILL.md) walks through all of this.

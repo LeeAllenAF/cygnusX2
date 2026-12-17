@@ -10,6 +10,15 @@ updated: 2026-12-17
 Left here on 2026-12-17, when the person had to leave. Take the items in order, check each with the person, and delete it
 from this file when it is done.
 
+## 0. Proposals waiting for the person
+
+- [The application core](proposals/core.md): the model, time, tracks, groups and busses, the grid, audio, song and clips,
+  the interface, and the order of work.
+- [The agent port](proposals/agent-port.md): a review of Junk Synth's and the options for CygnusX2's.
+
+Both were answered on 2026-12-17; their "Decided" sections say what. Still open: how precise live timing must be, and
+whether the port comes before the interface. Next, on the person's word: step 1 of the core's order of work.
+
 ## 1. The CI, not started
 
 Agreed earlier: a workflow on pushes to main, on pull requests, and by hand.

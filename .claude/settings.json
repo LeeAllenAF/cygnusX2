@@ -13,7 +13,9 @@
             "PowerShell(python scripts/worktree.py status *)",
             "PowerShell(python scripts/worktree.py new *)",
             "PowerShell(python scripts/worktree.py clear-build *)",
-            "PowerShell(python scripts/worktree.py remove *)"
+            "PowerShell(python scripts/worktree.py remove *)",
+            "Bash(python scripts/notes.py *)",
+            "PowerShell(python scripts/notes.py *)"
         ],
         "deny": [
             "Read(./.env)",
@@ -28,6 +30,54 @@
                     {
                         "type": "command",
                         "command": "python \"$CLAUDE_PROJECT_DIR/scripts/worktree.py\" status --brief",
+                        "timeout": 20
+                    },
+                    {
+                        "type": "command",
+                        "command": "python \"$CLAUDE_PROJECT_DIR/scripts/notes.py\" hook session-start",
+                        "timeout": 20
+                    }
+                ]
+            },
+            {
+                "matcher": "compact",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python \"$CLAUDE_PROJECT_DIR/scripts/notes.py\" hook session-start",
+                        "timeout": 20
+                    }
+                ]
+            }
+        ],
+        "PreCompact": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python \"$CLAUDE_PROJECT_DIR/scripts/notes.py\" hook pre-compact",
+                        "timeout": 20
+                    }
+                ]
+            }
+        ],
+        "PostCompact": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python \"$CLAUDE_PROJECT_DIR/scripts/notes.py\" hook post-compact",
+                        "timeout": 20
+                    }
+                ]
+            }
+        ],
+        "Stop": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python \"$CLAUDE_PROJECT_DIR/scripts/notes.py\" hook stop",
                         "timeout": 20
                     }
                 ]

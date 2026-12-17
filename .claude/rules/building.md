@@ -42,6 +42,8 @@ adds what agents and a small laptop need:
 - **Warnings** (`cmake/Flags.cmake`): `cygnus_strict(<target>)` on each of our targets: /W4 and /WX, or -Wall -Wextra
   -Wpedantic -Werror. `CYGNUS_WARNINGS_AS_ERRORS=OFF` turns errors back into warnings for someone with a newer compiler.
 - **Version** (`cmake/BuildInfo.cmake`): written at every build, with the commit. See [code layout](code-layout.md).
+- **What git ignores** (`.gitignore`): `build/`, editors' folders, and each developer's own Claude Code files:
+  `.claude/settings.local.json`, `.claude/worktrees/` and `.claude/.local/` (the session notes).
 - **The C++ runtime is inside the exe** (`CMAKE_MSVC_RUNTIME_LIBRARY`), so it runs on any 64-bit Windows with nothing to install.
 - **Tests** in ctest: the Catch2 tests of the core, `app_starts` (opens the window for half a second with `--smoke-test`),
   and `agent_docs` (`scripts/check_docs.py`, when CMake finds Python).

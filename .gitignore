@@ -26,4 +26,5 @@ __pycache__/
 
 # Claude Code: each person's own settings and worktrees
 /.claude/settings.local.json
+/.claude/.local/
 /.claude/worktrees/
