@@ -57,7 +57,7 @@ const ModuleInfo* instrumentCalled(std::string_view kind);
 const ModuleInfo* blockCalled(std::string_view kind);
 const SettingInfo* settingOf(const ModuleInfo& module, std::string_view name);
 
-// A setting's value: as saved, or its standard.
+// A setting's value: as saved, or its standard if it was never set or is outside its range.
 double valueOf(const ModuleInfo& module, const Settings& settings, std::string_view name);
 
 // Why a value does not suit a setting, or nothing.

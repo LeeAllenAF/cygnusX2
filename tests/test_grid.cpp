@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <limits>
 
 using namespace cygnus::engine;
 
@@ -116,4 +117,23 @@ TEST_CASE("A delay echoes after its time", "[grid]")
     grid->process(points, { out.data(), 2 }, block);
     CHECK(out.channel(0)[0] == 0.0f);
     CHECK(out.channel(0)[240] == 1.0f); // 5 ms at 48 kHz
+}
+
+TEST_CASE("A delay keeps no sample that is not a number", "[grid]")
+{
+    const GridSpec echo { { { 1, "delay", { { "time", 5.0 }, { "feedback", 0.9 }, { "mix", 0.5 } } } },
+                          { { { 0, 0 }, { 1, 0 } }, { { 1, 0 }, { 0, 0 } } } };
+    auto grid = build(echo, stereoIn);
+    Buffer in { 2, block }, out { 2, block };
+    in.clear(block);
+    in.channel(0)[0] = std::numeric_limits<float>::quiet_NaN();
+    const Channels points[] = { { in.data(), 2 } };
+    grid->process(points, { out.data(), 2 }, block);
+    in.clear(block);
+    for (int b = 0; b < 4; ++b)
+    {
+        grid->process(points, { out.data(), 2 }, block);
+        for (int i = 0; i < block; ++i)
+            REQUIRE(std::isfinite(out.channel(0)[i]));
+    }
 }

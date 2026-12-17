@@ -14,6 +14,11 @@
 #include <tuple>
 #include <utility>
 
+#if defined(_M_X64) || defined(__x86_64__) || defined(__SSE2__)
+#include <xmmintrin.h>
+#define CYGNUS_SSE 1
+#endif
+
 namespace cygnus::engine {
 
 namespace {
@@ -164,6 +169,30 @@ struct Plan
 };
 
 namespace {
+
+// Numbers too small to matter, such as an echo fading out, are made 0 while a block plays: worked on as they are, they
+// cost the processor many times more. The setting is put back afterwards.
+class NoDenormals
+{
+public:
+#if CYGNUS_SSE
+    NoDenormals() : saved_(_mm_getcsr()) { _mm_setcsr(saved_ | 0x8040); } // flush to zero, and denormals are zero
+    ~NoDenormals() { _mm_setcsr(saved_); }
+
+private:
+    unsigned int saved_;
+#endif
+};
+
+// The frames of a recording that a region or clip may play: those asked for, but no more than the loaded samples hold. A
+// file shorter than the project says would otherwise be read past its end.
+std::int64_t framesHeld(const AudioData& data, std::int64_t offset, std::int64_t frames)
+{
+    auto held = std::numeric_limits<std::size_t>::max();
+    for (const auto& channel : data.channels)
+        held = std::min(held, channel.size());
+    return std::clamp<std::int64_t>(static_cast<std::int64_t>(held) - offset, 0, frames);
+}
 
 float gainOf(double decibels)
 {
@@ -596,7 +625,15 @@ std::vector<std::string> Engine::update(const Project& project, const AudioLooku
         if (!state || state->kind != track.kind || state->instrumentId != track.instrument || state->outputs != outputs
             || state->sampleRate != sampleRate || state->maxBlock != maxBlock)
         {
-            state = makeTrackState(track, sampleRate, maxBlock, std::move(outputs));
+            auto made = makeTrackState(track, sampleRate, maxBlock, std::move(outputs));
+            // What the track plays carries over, so the window and the log do not see it go back to the song meanwhile.
+            if (state)
+            {
+                made->shownNow.store(state->shownNow.load());
+                made->shownNext.store(state->shownNext.load());
+                made->loggedNow = state->loggedNow;
+            }
+            state = std::move(made);
             if (track.kind == TrackKind::instrument && !track.instrument.empty() && !state->instrument)
             {
                 problems.push_back(toText(Ref::track(track.id)) + " asks for the instrument \"" + track.instrument + "\", which does not exist.");
@@ -633,7 +670,11 @@ std::vector<std::string> Engine::update(const Project& project, const AudioLooku
                     log::warn("engine", "audio_missing", { { "region", toText(Ref::region(region.id)) }, { "recording", toText(Ref::recording(region.recording)) } });
                     continue;
                 }
-                placed.audio.push_back({ project.time.tempos.secondsAt(region.start), std::move(data), region.offset, region.frames, region.fadeIn,
+                const auto frames = framesHeld(*data, region.offset, region.frames);
+                if (frames < region.frames)
+                    problems.push_back(toText(Ref::region(region.id)) + " plays past the end of the audio loaded for " + toText(Ref::recording(region.recording))
+                                       + ", so it stops where the audio does.");
+                placed.audio.push_back({ project.time.tempos.secondsAt(region.start), std::move(data), region.offset, frames, region.fadeIn,
                                          region.fadeOut, gainOf(region.gainDb), region.reversed });
             }
         for (const auto& clip : track.clips)
@@ -651,8 +692,17 @@ std::vector<std::string> Engine::update(const Project& project, const AudioLooku
                     log::warn("engine", "audio_missing", { { "clip", toText(Ref::clip(clip.id)) }, { "recording", toText(Ref::recording(content.recording)) } });
                     continue;
                 }
-                play.seconds = static_cast<double>(content.frames) / data->sampleRate;
-                play.audio = { 0.0, std::move(data), content.offset, content.frames, content.fadeIn, content.fadeOut, gainOf(content.gainDb), content.reversed };
+                const auto frames = framesHeld(*data, content.offset, content.frames);
+                if (frames == 0)
+                {
+                    problems.push_back(toText(Ref::clip(clip.id)) + " starts past the end of the audio loaded for " + toText(Ref::recording(content.recording)) + ".");
+                    continue;
+                }
+                if (frames < content.frames)
+                    problems.push_back(toText(Ref::clip(clip.id)) + " plays past the end of the audio loaded for " + toText(Ref::recording(content.recording))
+                                       + ", so it loops where the audio ends.");
+                play.seconds = static_cast<double>(frames) / data->sampleRate;
+                play.audio = { 0.0, std::move(data), content.offset, frames, content.fadeIn, content.fadeOut, gainOf(content.gainDb), content.reversed };
             }
             placed.clips.push_back(std::move(play));
         }
@@ -898,6 +948,7 @@ void Engine::startOrStopTake(int inputChannels)
 
 void Engine::process(const float* const* inputs, int inputChannels, float* const* outputs, int outputChannels, int samples)
 {
+    const NoDenormals noDenormals;
     const auto started = std::chrono::steady_clock::now();
     if (inputs == nullptr)
         inputChannels = 0;
@@ -924,6 +975,18 @@ void Engine::process(const float* const* inputs, int inputChannels, float* const
                     if (!transport_.playing())
                         live.now = std::exchange(live.next, nothingWaiting);
                 }
+                // A note sounding now that what the track plays no longer ends, because it was taken out mid-note, ends here:
+                // otherwise it would sound until the music stops.
+                const auto* clip = live.now == playsSong || live.now == playsNothing ? nullptr : clipIn(track, live.now);
+                const auto& sequence = clip != nullptr ? clip->sequence : track.sequence;
+                for (std::size_t number = 0; number < track.state->sounding.size(); ++number)
+                    if (track.state->sounding[number]
+                        && (live.now == playsNothing
+                            || std::none_of(sequence.begin(), sequence.end(), [&](const SequenceEvent& event) { return !event.on && event.number == number; })))
+                    {
+                        track.state->sounding[number] = false;
+                        addNote(track, { 0, static_cast<std::uint8_t>(number), 0.0f, false });
+                    }
             }
             if (current_ != nullptr)
                 retired_.push(current_);

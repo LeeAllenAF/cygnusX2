@@ -54,7 +54,7 @@ Step 1 of [the core proposal](../proposals/core.md), built on 2026-12-17. It mak
   same signal (audio or modulation), not be there already, and not make sound come back round (`would-loop`).
 - **Settings** are set one by one with `set`: `"<setting>"` on `block:N`, `"instrument.<setting>"` on a track. Each is
   checked against the catalog's range and refused outside it. Only settings that were set are saved; the rest are at their
-  standard. A track keeps its instrument's settings when the instrument changes, and uses them again if it comes back.
+  standard, and so is one read from a file outside its range (`valueOf`). A track keeps its instrument's settings when the instrument changes, and uses them again if it comes back.
 - **Outputs cannot vanish under a cable**: a change of instrument, or of a setting that shapes the outputs (the kit's
   `outputs`), is refused with `in-use` while a cable takes sound from an output that would go.
 - **An unknown instrument id is allowed** and plays nothing, as before, so a project made by a later version still opens.

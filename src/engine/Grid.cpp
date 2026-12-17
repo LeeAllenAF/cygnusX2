@@ -89,7 +89,8 @@ public:
             {
                 const auto echo = lines_.channel(c)[read];
                 const auto dry = in[0].data[c][i];
-                lines_.channel(c)[at_] = dry + echo * feedback;
+                const auto fed = dry + echo * feedback;
+                lines_.channel(c)[at_] = std::isfinite(fed) ? fed : 0.0f; // one bad sample must not echo for ever
                 out[0].data[c][i] = dry * (1.0f - mix) + echo * mix;
             }
             at_ = (at_ + 1) % length;

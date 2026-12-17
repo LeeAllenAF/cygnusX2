@@ -83,10 +83,14 @@ const SettingInfo* settingOf(const ModuleInfo& module, std::string_view name)
 
 double valueOf(const ModuleInfo& module, const Settings& settings, std::string_view name)
 {
-    if (const auto found = settings.find(std::string { name }); found != settings.end())
-        return found->second;
     const auto* setting = settingOf(module, name);
-    return setting == nullptr ? 0.0 : setting->standard;
+    if (setting == nullptr)
+        return 0.0;
+    // Edits are checked, but a file is not: a value outside the setting's range, such as a kit with no outputs, counts as
+    // the standard rather than reaching the sound.
+    if (const auto found = settings.find(std::string { name }); found != settings.end() && problemWith(*setting, found->second).empty())
+        return found->second;
+    return setting->standard;
 }
 
 std::string problemWith(const SettingInfo& setting, double value)

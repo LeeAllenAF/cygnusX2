@@ -788,6 +788,27 @@ TEST_CASE("A clip that leaves the project sends its track back to the song", "[e
     CHECK(peak(rig.play(100), 0, 80 * block) < 1e-4f); // and its note ended
 }
 
+TEST_CASE("A note taken out mid-note ends at once, from a clip or from the song", "[engine][clips]")
+{
+    Rig live;
+    withClip(live, heldFor(3840));
+    live.engine.launchClip(1, 3);
+    REQUIRE(peak(live.play(100), 0, 90 * block) > 0.01f);
+    Region empty;
+    empty.length = 3840;
+    live.change({ PutClip { 1, Clip { 3, 2, empty } } }); // the same clip, its note gone
+    CHECK(live.engine.plays(1).clip == 3);
+    CHECK(peak(live.play(2 * barBlocks), 0, 100 * block) < 1e-4f);
+
+    Rig song;
+    song.change({ AddTrack { 0, TrackKind::instrument, -1, "Lead", "test-synth" } });
+    song.change({ AddRegion { 1, heldFor(4 * 3840), -1 } }); // region:2
+    song.engine.play();
+    REQUIRE(peak(song.play(100), 0, 90 * block) > 0.01f);
+    song.change({ RemoveRegion { 2 } });
+    CHECK(peak(song.play(300), 0, 100 * block) < 1e-4f);
+}
+
 TEST_CASE("Launches are logged when asked for, and what each track plays when it changes", "[engine][clips]")
 {
     auto sink = std::make_shared<log::MemorySink>();
@@ -803,4 +824,41 @@ TEST_CASE("Launches are logged when asked for, and what each track plays when it
     const auto plays = std::find_if(entries.begin(), entries.end(), [](const log::Entry& entry) { return entry.event == "track_plays"; });
     REQUIRE(plays != entries.end());
     CHECK(std::get<std::string>(plays->fields[1].value) == "clip:3");
+}
+
+TEST_CASE("Settings out of range in a file play as their standard", "[engine][grid]")
+{
+    Rig rig;
+    rig.change({ AddTrack { 0, TrackKind::instrument, -1, "Kit", "test-kit" }, AddTrack { 0, TrackKind::instrument, -1, "Lead", "test-synth" } });
+    // Edits are refused outside the range, but a file is not checked: as if one were read with these.
+    auto read = rig.project;
+    read.tracks[0].instrumentSettings = { { "outputs", 0.0 }, { "level", 99.0 } };
+    read.tracks[1].instrumentSettings = { { "attack", -5.0 }, { "release", -1.0 } };
+    rig.engine.update(read, rig.lookup());
+    rig.engine.tidy();
+    rig.engine.note(1, 36, 1.0f, true);
+    rig.engine.note(2, 69, 1.0f, true);
+    const auto out = rig.play(40);
+    const auto loudest = peak(out, 0);
+    CHECK(std::isfinite(loudest));
+    CHECK(loudest > 0.01f);
+    CHECK(loudest < 2.0f);
+}
+
+TEST_CASE("A region plays no further than the audio loaded for it", "[engine][audio]")
+{
+    Rig rig;
+    rig.audio[2] = std::make_shared<AudioData>(AudioData { rate, { std::vector<float>(1000, 0.5f) } });
+    rig.change({ AddTrack { 0, TrackKind::audio, -1, "Audio", {} }, AddRecording { { 2, "Short", "Short.wav", 1, rate, 48000 } } });
+    Region region;
+    region.recording = 2;
+    region.frames = 48000; // what the project says, though the file holds 1000
+    REQUIRE(rig.history.apply({ AddRegion { 1, region, -1 } }, person, "Test").ok);
+    const auto problems = rig.engine.update(rig.project, rig.lookup());
+    rig.engine.tidy();
+    CHECK(std::any_of(problems.begin(), problems.end(), [](const std::string& problem) { return problem.find("past the end") != std::string::npos; }));
+    rig.engine.play();
+    const auto out = rig.play(10);
+    CHECK(peak(out, 0, 0, 1000) > 0.4f);
+    CHECK(peak(out, 0, 1000) == 0.0f);
 }

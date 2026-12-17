@@ -105,6 +105,12 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
   launches, stops and going back to the song; keep it passing and give it what you add. Asking for a launch logs, so the
   test stops counting while it asks.
 - **Make things on the message thread**: buffers, grids, instruments, plans. Never free on the audio thread: hand back.
+- **Trust nothing a file says** where the audio thread would pay for it: a setting outside its range plays as its standard
+  (`valueOf` in the catalog), and a region or clip plays no further than the audio loaded for it (`framesHeld`, with a
+  problem reported).
+- **Numbers stay sound:** `process()` flushes denormals for its block (`NoDenormals`), and the delay line keeps no NaN or
+  infinity. A new block that feeds back must do the same.
+- **A note the new plan will never end is ended at the swap**: a note taken out of a region or a clip while it sounds.
 - **A grid is for effects and modulation**; instruments are not grids (decided 2026-12-17). A track's grid has a point for
   each instrument output; a bus's and the master's have one stereo input. With no cables it plays straight through.
 - **The engine follows the catalog.** An instrument's or block's ports and settings are those in `src/core/Catalog.h`; the

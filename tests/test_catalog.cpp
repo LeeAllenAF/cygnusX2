@@ -90,6 +90,9 @@ TEST_CASE("A kit's outputs follow its settings", "[catalog][engine]")
         CHECK(instrumentOutputs(kit, settings).size() == static_cast<std::size_t>(count));
     }
     CHECK(instrumentOutputs(kit, { { "outputs", 1 } })[0].name == "Out");
+    // A value outside the range, as a file might hold, counts as the standard.
+    CHECK(valueOf(kit, { { "outputs", 0 } }, "outputs") == 4.0);
+    CHECK(instrumentOutputs(kit, { { "outputs", 2.5 } }).size() == 4);
     CHECK(instrumentOutputs(kit, { { "outputs", 2 } })[1].name == "Snare");
 }
 
