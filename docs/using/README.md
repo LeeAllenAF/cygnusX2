@@ -51,7 +51,7 @@ one window that shows what the engine is doing, and two test tracks to play.
 | F2 | Arm the audio track to record the interface's inputs 1 and 2 |
 | F3 | Hear the audio track's input through it while it is armed |
 | F4 | An echo on the synth, or off again: a delay on the synth track's grid |
-| F5 | Launch scene 1: its clips take their tracks over at the next bar |
+| F5 | Launch scene 1: its clips take their tracks over at the next bar. A project made before scenes gets scene 1, with the synth's riff, at the first press |
 | F6 | Every track back to the song, at the next bar |
 | F7 | The synth's clip in scene 1 into the song at the playhead, as a region |
 | F8 | Stop the synth's clip: the synth is silent until F5 or F6 |

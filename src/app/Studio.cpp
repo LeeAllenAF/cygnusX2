@@ -271,6 +271,14 @@ void Studio::bounce(std::uint64_t id)
 
 void Studio::launchScene(std::size_t row)
 {
+    // A project made before scenes existed has none: the first press makes scene 1 with the synth's riff, as a new project
+    // has, in one step that undo takes back.
+    if (project_.scenes.empty() && row == 0 && synthTrack() != 0)
+    {
+        const auto scene = project_.nextId;
+        history_.apply({ AddScene { { scene, "Scene 1" }, -1 }, PutClip { synthTrack(), Clip { scene + 1, scene, demoClip() } } }, person,
+                       "Scene 1 for the keys");
+    }
     if (row >= project_.scenes.size())
         return say("There is no scene " + juce::String(row + 1) + " yet.");
     const auto& scene = project_.scenes[row];
