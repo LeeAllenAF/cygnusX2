@@ -2,6 +2,7 @@
 # link cygnus_juce, so a JUCE header included here does not compile.
 add_library(cygnus_core STATIC
     Catalog.cpp
+    Clips.cpp
     History.cpp
     Id.cpp
     Log.cpp

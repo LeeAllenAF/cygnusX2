@@ -15,6 +15,7 @@
 namespace cygnus::engine {
 
 struct Plan;
+struct TrackPlan;
 struct TrackState;
 struct MixState;
 struct GridState;
@@ -54,8 +55,27 @@ struct RecordedNote
     bool on = true;
 };
 
-// Plays a project: regions and played notes through instruments and track grids, tracks into busses and the master, with
-// the transport and the click; records the interface's inputs and played notes.
+// What a track plays: its song lane, a clip of the live view, or nothing until it goes back to the song or another launch.
+struct TrackPlay
+{
+    enum class What : std::uint8_t
+    {
+        song,
+        clip,
+        stopped,
+    };
+    What what = What::song;
+    std::uint64_t clip = 0; // while it plays a clip
+    bool waiting = false;   // a launch waits for its moment, and then it plays `next`
+    What next = What::song;
+    std::uint64_t nextClip = 0;
+};
+
+// "song", "stopped" or "clip:7", for the log, the window and agents.
+std::string toText(TrackPlay::What what, std::uint64_t clip);
+
+// Plays a project: regions, launched clips and played notes through instruments and track grids, tracks into busses and the
+// master, with the transport and the click; records the interface's inputs and played notes.
 //
 // The message thread makes a Plan from the project and hands it over through an atomic pointer; the audio thread takes it
 // at the start of a block and hands the old one back through a queue, for the message thread to free. So the audio thread
@@ -93,6 +113,17 @@ public:
     void setRecording(bool on); // starts playing too, if stopped
     void note(std::uint64_t track, int number, float velocity, bool on);
 
+    // The live view, from the message thread. A launched clip takes its track over until it goes back to the song: the
+    // track's regions are not played meanwhile. Each waits for the next multiple of the project's launch quantize on the
+    // song's time line; a launch while stopped starts the transport and happens at once.
+    void launchClip(std::uint64_t track, std::uint64_t clip); // plays from its start and loops
+    void launchScene(std::uint64_t scene);                    // every clip in the row; tracks with none there play on
+    void stopClip(std::uint64_t track);                       // silent until it goes back to the song or another launch
+    void backToSong(std::uint64_t track);                     // 0 for every track
+
+    // What a track plays, as the audio thread last left it. On the message thread.
+    TrackPlay plays(std::uint64_t track) const;
+
     // From the thread that reads MIDI, and only that one.
     void midiNote(std::uint64_t track, int number, float velocity, bool on);
 
@@ -121,6 +152,8 @@ private:
             click,
             record,
             note,
+            launch, // `track` (0 for every one) to play `target`: a clip's id, the song or nothing
+            scene,  // every track with a clip in the scene `target` plays it
         };
         Kind kind = Kind::play;
         double from = 0.0, to = 0.0;
@@ -128,6 +161,7 @@ private:
         std::uint64_t track = 0;
         std::uint8_t number = 0;
         float velocity = 0.0f;
+        std::uint64_t target = 0;
     };
 
     // Input samples, captured on the audio thread and read on the message thread: one writer, one reader, never waiting.
@@ -146,6 +180,9 @@ private:
     void handle(const Command& command);
     void render(const float* const* inputs, int inputChannels, float* const* outputs, int outputChannels, int offset, int samples);
     void startOrStopTake(int inputChannels);
+    void startPlaying();
+    void ask(TrackPlan& track, std::uint64_t next);
+    void asked(const char* what, std::uint64_t track, std::uint64_t clip, std::uint64_t scene);
 
     bool offline_ = false;
     std::atomic<double> sampleRate_ { 48000.0 };
@@ -165,10 +202,12 @@ private:
     std::shared_ptr<MixState> master_;
     std::map<std::uint64_t, std::shared_ptr<GridState>> trackGrids_, busGrids_;
     std::shared_ptr<GridState> masterGrid_;
+    Ticks launchQuantize_ = 0; // the project's, for the log
 
     // The audio thread's.
     Plan* current_ = nullptr;
     Transport transport_;
+    bool startedNow_ = false; // the transport started in this block's commands, so launches happen at once
     double lastTicks_ = -1.0;   // where the last block ended, to notice a jump
     bool wasPlaying_ = false;
     bool recordWanted_ = false; // asked for

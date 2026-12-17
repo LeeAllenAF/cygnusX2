@@ -2,6 +2,7 @@
 # folders (see CONTRIBUTING.md).
 add_executable(cygnus_tests
     test_catalog.cpp
+    test_clips.cpp
     test_engine.cpp
     test_grid.cpp
     test_grid_operations.cpp

@@ -1,6 +1,6 @@
 ---
 name: engine
-description: The engine as built - how a project becomes a plan the audio thread plays, the transport and click, track and bus grids, instruments with typed outputs, the devices, and the rules that keep the audio thread from waiting. Read before changing anything in src/engine, src/io or src/app, or anything that runs while sound plays.
+description: The engine as built - how a project becomes a plan the audio thread plays, the transport and click, launching clips and scenes, track and bus grids, instruments with typed outputs, the devices, and the rules that keep the audio thread from waiting. Read before changing anything in src/engine, src/io or src/app, or anything that runs while sound plays.
 context: development
 paths:
   - "src/engine/**"
@@ -36,8 +36,9 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 - **Settings move without a rebuild.** Instruments and blocks keep their settings as atomics (`SettingValues` in
   `Settings.h`, in the catalog's order); `update` sets them on the states it keeps, and the audio thread reads them each
   block.
-- **Commands** from the message thread (`play`, `stop`, `locate`, `setLoop`, `setClick`, `setRecording`, `note`) and notes
-  from the MIDI thread (`midiNote`) go through lock-free queues, one for each thread that sends.
+- **Commands** from the message thread (`play`, `stop`, `locate`, `setLoop`, `setClick`, `setRecording`, `note`,
+  `launchClip`, `launchScene`, `stopClip`, `backToSong`) and notes from the MIDI thread (`midiNote`) go through lock-free
+  queues, one for each thread that sends.
 
 ## Regions, recording and bouncing (step 3)
 
@@ -66,15 +67,38 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 | Settings | `Settings.h` | an instrument's or a block's settings as atomics, set on the message thread, read on the audio thread |
 | The grid | `Grid.h`, `Grid.cpp` | blocks with audio and modulation ports, cables, built in play order from a project's `GridLayout`, loops refused. Blocks: `gain`, `delay`, `lfo`, with ports and settings from the catalog |
 | Transport | `Transport.h`, `Transport.cpp` | playhead, where play started (stop returns there), the loop; splits a block at the loop's end |
-| The engine | `Engine.h`, `Engine.cpp` | plans, mixing, the click, metrics |
+| The engine | `Engine.h`, `Engine.cpp` | plans, mixing, the click, launching clips, metrics |
 | Devices | `src/io/AudioHost.*` | any audio output, MIDI from the inputs turned on in the settings |
-| The app's studio | `src/app/Studio.*` | the project in `Music/CygnusX2/Projects/Untitled` with its journal, the recordings' audio, the engine and the devices; the demo tracks; recording takes and bouncing; metrics into the log |
+| The app's studio | `src/app/Studio.*` | the project in `Music/CygnusX2/Projects/Untitled` with its journal, the recordings' audio, the engine and the devices; the demo tracks, scene 1 and the synth's clip in it; recording takes and bouncing; launching and To Song for the keys; metrics into the log |
+
+## Clips and scenes: the live view (2026-12-17)
+
+- **A track plays one of three things:** its song lane, a clip, or nothing. A launched clip takes the track over until it
+  goes back to the song: its regions are not played meanwhile. `launchClip(track, clip)`, `launchScene(scene)` (every clip
+  in the row; tracks with none there play on), `stopClip(track)` and `backToSong(track)` (0 for every track).
+- **Each waits for its moment:** the next multiple of the project's `launchQuantize` on the song's time line, worked out on
+  the audio thread when the command arrives. While stopped a launch starts the transport and happens at once; a stop or
+  back to the song happens at once. A launch still waiting when the transport stops happens then. A jump of the playhead (a
+  loop going round, a locate) makes a waiting launch happen at the jump, so a loop shorter than the quantize cannot hold it.
+- **A clip plays in its own time** from the moment it launched, and loops: `Live::origin` is where its start falls on the
+  time line, moved along with every jump, so a loop of the song does not cut it. Playing again after a stop starts each
+  launched clip from its start. A clip of notes lands its notes on the samples a region's on the same bar would (tested).
+  An audio clip loops by its length in time, so at another tempo it drifts against the bars: there is no warping yet.
+- **Notes end** where what a track plays changes, and on a jump only for tracks playing the song.
+- **The state** (`Live` in `TrackState`) is the audio thread's alone. It moves to a track's new state when the plan brings
+  one (a new instrument), and a clip that has left the project sends its track back to the song.
+- **What each track plays** is written to two atomics after every block; `Engine::plays(track)` reads them on the message
+  thread as a `TrackPlay`: song, a clip, or stopped, and a launch waiting. `tidy()` logs each change.
+- **Exact samples:** a position summed block after block carries rounding, so turning ticks or seconds into samples allows a
+  `nudge` of a millionth of a sample, the same for regions and clips. Without it a note or a clip due exactly on a sample
+  landed one early or late.
 
 ## Rules
 
 - **The audio thread never allocates, frees, locks, waits, touches a file, or logs.** `process()` and everything it calls
-  keep to this. The test "Nothing on the audio thread allocates" counts every allocation through 300 blocks of playing; keep
-  it passing and give it what you add.
+  keep to this. The test "Nothing on the audio thread allocates" counts every allocation through 300 blocks of playing, with
+  launches, stops and going back to the song; keep it passing and give it what you add. Asking for a launch logs, so the
+  test stops counting while it asks.
 - **Make things on the message thread**: buffers, grids, instruments, plans. Never free on the audio thread: hand back.
 - **A grid is for effects and modulation**; instruments are not grids (decided 2026-12-17). A track's grid has a point for
   each instrument output; a bus's and the master's have one stereo input. With no cables it plays straight through.
@@ -98,14 +122,20 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 | `audio` | `device_started`, `device_stopped`, `device_error`, `device_failed`, `devices_changed` | | device, type, sample_rate, block, output_latency_ms, midi_inputs, message |
 | `audio` | `metrics` | every 10 seconds while devices are open | load, peak_load, overloads, blocks, capture_overruns, playing, recording, and xruns when the device counts them |
 | `app` | `started`, `stopped` | | version |
-| `engine` | `audio_missing` | a region plays a recording whose audio is not loaded | region, recording |
+| `engine` | `audio_missing` | a region or a clip plays a recording whose audio is not loaded | region or clip, recording |
+| `live` | `launch_asked` | a clip or scene launched, a track stopped or sent back to the song, when asked (the audio thread cannot log when it happens) | what (`clip`, `scene`, `stop`, `song`), track, clip, scene, ticks, quantize |
+| `live` | `track_plays` | what a track plays changed, seen by `tidy()` on the message thread | track, plays (`song`, `stopped`, `clip:7`), ticks |
 | `record` | `take_started`, `take_finished`, `bounced` | | ticks, audio_tracks, inputs, applied, track, regions, seconds |
 
 ## Not yet
 
-- Clips and scenes; sample-accurate timing for notes played live (they land at the start of the next block; notes from
-  regions are exact); tempo changes inside a block (they wait for the next).
+- Recording into a clip slot, and recording a performance of launched clips into the song as regions: they come with the
+  live view's interface. Recording stays to the song lane.
+- Warping audio clips to the tempo; a launch quantize that follows the meter (it counts ticks from 0); launching from MIDI.
+- Sample-accurate timing for notes played live (they land at the start of the next block; notes from regions and clips
+  are exact); tempo changes inside a block (they wait for the next).
 - Recording: no count-in, punch or takes in a loop yet; no compensation for the interface's latency, so a take lands a few
   milliseconds late; long recordings are held whole in memory to play; the files of undone takes stay in `audio/`.
 - Bus solo; the click on an output of its own.
-- The window is a stand-in: two demo tracks, the computer keys, and JUCE's own device settings.
+- The window is a stand-in: the demo tracks, scene 1 with the synth's clip, the computer keys (F5 to F8 for the live view),
+  and JUCE's own device settings.

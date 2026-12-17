@@ -11,6 +11,14 @@ Add an entry when something cost you time that a document or a tool could have s
 what would have saved the time. Reviewers fold each entry into the right document or tool and then delete it, so this
 stays short.
 
+### 2026-12-17: A note due exactly on a sample landed one early
+
+The transport sums its position block after block, so tick 3840 or 1920 arrives as 3839.9999999 or 3840.0000001, and a
+note or an audio clip due exactly on a sample landed one sample early or late. The region tests did not catch it: the test
+synth's first sample of a note is 0, so a check that the samples before the note are silent passes either way. Turning
+ticks or seconds into samples now allows a `nudge` (`src/engine/Engine.cpp`). To test a sample exactly, check the one after
+the note too, or use an audio click.
+
 ### 2026-12-17: Documents was a company OneDrive
 
 JUCE's `userDocumentsDirectory` follows Windows' redirection; on the person's laptop Documents is their employer's OneDrive,

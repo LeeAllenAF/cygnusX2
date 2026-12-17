@@ -217,10 +217,43 @@ struct Disconnect
     GridCable cable;
 };
 
+// Puts a row in the live view. It also undoes RemoveScene.
+struct AddScene
+{
+    Scene scene; // id 0 for a new one; an empty name for one chosen from its place
+    int index = -1;
+};
+
+// Takes a row away, with every clip in it; undo brings back the row and the clips.
+struct RemoveScene
+{
+    std::uint64_t id = 0;
+};
+
+struct MoveScene
+{
+    std::uint64_t id = 0;
+    int index = 0;
+};
+
+// Puts a clip in its scene's slot on a track, in place of what was there: new content, a new clip, an undo. Its id is 0 for
+// a new one, or the id of the clip in that slot to change it.
+struct PutClip
+{
+    std::uint64_t track = 0;
+    Clip clip;
+};
+
+struct RemoveClip
+{
+    std::uint64_t id = 0;
+};
+
 using Operation = std::variant<AddTrack, RemoveTrack, RestoreTrack, MoveTrack, AddGroup, RemoveGroup, RestoreGroup, AddBus,
                                RemoveBus, RestoreBus, Set, SetOutput, SetSend, RemoveSend, SetMeter, RemoveMeter, SetTempo,
                                RemoveTempo, SetKey, RemoveKey, AddRecording, RemoveRecording, AddRegion, RemoveRegion,
-                               ReplaceRegion, MoveRegion, SplitRegion, AddBlock, RemoveBlock, Connect, Disconnect>;
+                               ReplaceRegion, MoveRegion, SplitRegion, AddBlock, RemoveBlock, Connect, Disconnect,
+                               AddScene, RemoveScene, MoveScene, PutClip, RemoveClip>;
 
 // "add-track", "set", "set-meter"...
 std::string_view operationName(const Operation& operation);

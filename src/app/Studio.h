@@ -43,6 +43,13 @@ public:
     // Puts an echo on a track's grid, or takes it off: the first grid to hear, until the window can edit grids.
     void toggleEcho(std::uint64_t track);
     void bounce(std::uint64_t track);
+
+    // The live view, until the window has one. Rows are counted from 0.
+    void launchScene(std::size_t row);
+    void backToSong(); // every track
+    void stopClip(std::uint64_t track);
+    void toSong(std::uint64_t track, std::size_t row); // the track's clip in that row into the song at the playhead
+
     void undo();
     void redo();
     void save();

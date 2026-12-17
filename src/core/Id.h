@@ -19,6 +19,8 @@ enum class Kind : std::uint8_t
     recording,
     region,
     block,
+    scene,
+    clip,
 };
 
 std::string_view nameOf(Kind kind);
@@ -42,6 +44,8 @@ struct Ref
     static constexpr Ref recording(std::uint64_t number) { return { Kind::recording, number }; }
     static constexpr Ref region(std::uint64_t number) { return { Kind::region, number }; }
     static constexpr Ref block(std::uint64_t number) { return { Kind::block, number }; }
+    static constexpr Ref scene(std::uint64_t number) { return { Kind::scene, number }; }
+    static constexpr Ref clip(std::uint64_t number) { return { Kind::clip, number }; }
 };
 
 // How agents and saved projects write a reference: "track:12", "bus:3", "master", "project".

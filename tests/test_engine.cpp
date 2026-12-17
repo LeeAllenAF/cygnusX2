@@ -1,4 +1,5 @@
 #include "core/History.h"
+#include "core/Log.h"
 #include "engine/Engine.h"
 #include "engine/Buffer.h"
 #include "engine/Instrument.h"
@@ -129,14 +130,27 @@ TEST_CASE("Nothing on the audio thread allocates", "[engine]")
     rig.change({ SetSend { Ref::track(1), 3, -6.0, false }, SetOutput { Ref::track(2), Ref::bus(3) }, SetMeter { 1, Meter { 7, 8 } },
                  AddRegion { 1, figure, -1 }, AddRegion { 4, take, -1 }, Set { Ref::track(4), "armed", true }, Set { Ref::track(4), "monitor", true },
                  Set { Ref::track(1), "armed", true } });
-    // Grids on a track (an LFO moving a gain into a delay: blocks 8 to 10), on the kit's second output, on the bus and on
-    // the master. The regions above are 6 and 7.
+    // Clips in two scenes, launched while it plays, with a short quantize so the launches happen inside the test.
+    Clip loop { 0, 0, figure };
+    Clip phrase;
+    phrase.content.recording = 5;
+    phrase.content.frames = 12000;
+    rig.change({ AddScene { { 9, "One" }, -1 }, AddScene { { 10, "Two" }, -1 }, Set { Ref::project(), "launch-quantize", std::int64_t { 480 } } });
+    loop.scene = 9;
+    phrase.scene = 9;
+    rig.change({ PutClip { 1, loop }, PutClip { 4, phrase } }); // clip:11, clip:12
+    loop.scene = 10;
+    loop.content.length = 960;
+    loop.content.notes = { { 0, 960, 72, 0.8 } };
+    rig.change({ PutClip { 1, loop } }); // clip:13
+    // Grids on a track (an LFO moving a gain into a delay: blocks 14 to 16), on the kit's second output, on the bus and on
+    // the master. The regions above are 6 and 7; the scenes and clips 9 to 13.
     rig.change({ AddBlock { Ref::track(1), { 0, "gain", {} } }, AddBlock { Ref::track(1), { 0, "lfo", { { "rate", 5.0 } } } },
                  AddBlock { Ref::track(1), { 0, "delay", {} } } });
-    rig.change({ Connect { Ref::track(1), { { 0, 0 }, { 8, 0 } } }, Connect { Ref::track(1), { { 9, 0 }, { 8, 1 } } },
-                 Connect { Ref::track(1), { { 8, 0 }, { 10, 0 } } }, Connect { Ref::track(1), { { 10, 0 }, { 0, 0 } } },
-                 AddBlock { Ref::track(2), { 11, "delay", {} } }, Connect { Ref::track(2), { { 0, 1 }, { 11, 0 } } },
-                 Connect { Ref::track(2), { { 11, 0 }, { 0, 0 } } }, AddBlock { Ref::bus(3), { 0, "delay", {} } },
+    rig.change({ Connect { Ref::track(1), { { 0, 0 }, { 14, 0 } } }, Connect { Ref::track(1), { { 15, 0 }, { 14, 1 } } },
+                 Connect { Ref::track(1), { { 14, 0 }, { 16, 0 } } }, Connect { Ref::track(1), { { 16, 0 }, { 0, 0 } } },
+                 AddBlock { Ref::track(2), { 17, "delay", {} } }, Connect { Ref::track(2), { { 0, 1 }, { 17, 0 } } },
+                 Connect { Ref::track(2), { { 17, 0 }, { 0, 0 } } }, AddBlock { Ref::bus(3), { 0, "delay", {} } },
                  AddBlock { Ref::master(), { 0, "gain", { { "gain", -3.0 } } } } });
     Buffer in { 2, block };
     std::fill_n(in.channel(0), block, 0.01f);
@@ -168,10 +182,29 @@ TEST_CASE("Nothing on the audio thread allocates", "[engine]")
             rig.engine.locate(960);
         if (b == 250)
             rig.engine.setRecording(false);
+        // Asking is the message thread's, and logs; only the audio thread's blocks are counted.
+        if (b % 30 == 25)
+        {
+            counting = false;
+            switch (b / 30)
+            {
+                case 0: rig.engine.launchScene(9); break;
+                case 1: rig.engine.launchClip(1, 13); break;
+                case 2: rig.engine.stopClip(4); break;
+                case 3: rig.engine.launchScene(10); break;
+                case 4: rig.engine.backToSong(0); break;
+                case 5: rig.engine.launchClip(4, 12); break;
+                case 6: rig.engine.stop(); break;
+                case 7: rig.engine.launchClip(1, 11); break;
+                default: rig.engine.launchScene(9); break;
+            }
+            counting = true;
+        }
         rig.engine.process(rig.inputs, rig.inputCount, channels, 2, block);
     }
     counting = false;
     CHECK(allocations.load() == 0);
+    CHECK(rig.engine.plays(1).what == TrackPlay::What::clip); // the launches did happen
 }
 
 TEST_CASE("Level, pan and mute shape what a track sends out", "[engine]")
@@ -550,4 +583,224 @@ TEST_CASE("A bounce leaves out the silence between stretches where a track sound
     CHECK(spans[1].from == 71 * 1920);
     CHECK(spans[1].to == 71 * 1920 + 3840);
     CHECK(soundingSpans(rig.project, 99, 2.0).empty());
+}
+
+namespace {
+
+// The same samples in two buffers: how many differ.
+int differences(const Buffer& a, int fromA, const Buffer& b, int fromB, int count)
+{
+    int differ = 0;
+    for (int c = 0; c < 2; ++c)
+        for (int i = 0; i < count; ++i)
+            differ += a.channel(c)[fromA + i] != b.channel(c)[fromB + i] ? 1 : 0;
+    return differ;
+}
+
+// A bar of 4/4 at 120 beats a minute and 48 kHz: two seconds, 375 blocks.
+constexpr int bar = 96000;
+constexpr int barBlocks = bar / block;
+
+// A synth (track:1) and a scene (scene:2), with a clip of `content` there (clip:3).
+void withClip(Rig& rig, const Region& content)
+{
+    rig.change({ AddTrack { 0, TrackKind::instrument, -1, "Lead", "test-synth" }, AddScene { {}, -1 } });
+    rig.change({ PutClip { 1, Clip { 0, 2, content } } });
+}
+
+Region heldFor(Ticks length, int number = 69)
+{
+    Region held;
+    held.length = length;
+    held.notes = { { 0, length, number, 1.0 } };
+    return held;
+}
+
+} // namespace
+
+TEST_CASE("A launched clip waits for the next bar, and its notes land on the samples a region's would", "[engine][clips]")
+{
+    Region figure;
+    figure.length = 3840;
+    figure.notes = { { 0, 480, 69, 1.0 }, { 1000, 300, 72, 0.7 } };
+
+    // The figure as a region at bar 2...
+    Rig song;
+    song.change({ AddTrack { 0, TrackKind::instrument, -1, "Lead", "test-synth" } });
+    auto atBar2 = figure;
+    atBar2.start = 3840;
+    song.change({ AddRegion { 1, atBar2, -1 } });
+    song.engine.play();
+    const auto fromSong = song.play(barBlocks + 25);
+
+    // ...and as a clip launched a moment after play starts.
+    Rig live;
+    withClip(live, figure);
+    live.engine.play();
+    live.play(1);
+    live.engine.launchClip(1, 3);
+    live.play(1);
+    const auto waiting = live.engine.plays(1);
+    CHECK(waiting.what == TrackPlay::What::song);
+    CHECK(waiting.waiting);
+    CHECK(waiting.nextClip == 3);
+    const auto rest = live.play(barBlocks + 23);
+    CHECK(live.engine.plays(1).what == TrackPlay::What::clip);
+    CHECK(live.engine.plays(1).clip == 3);
+
+    // The synth's first sample of a note is 0, so a note on sample 96000 leaves everything to 96000 silent, and not 96001.
+    CHECK(peak(rest, 0, 0, bar + 1 - 2 * block) == 0.0f);
+    CHECK(rest.channel(0)[bar + 1 - 2 * block] != 0.0f);
+    CHECK(differences(fromSong, 2 * block, rest, 0, rest.samples()) == 0);
+}
+
+TEST_CASE("An audio clip starts on the bar's first sample, and loops by its length in time", "[engine][clips]")
+{
+    Rig rig;
+    auto region = clicks(rig, 0); // track:1, recording:2: 1 at frame 0 and 0.5 at frame 100, 4800 frames long
+    rig.change({ AddScene { {}, -1 } }); // scene:3
+    rig.change({ PutClip { 1, Clip { 0, 3, region } } }); // clip:4
+    rig.engine.play();
+    rig.play(1);
+    rig.engine.launchClip(1, 4);
+    const auto out = rig.play(barBlocks + 40);
+    const auto at = [&](int sample) { return out.channel(0)[sample - block]; };
+    CHECK(peak(out, 0, 0, bar - block) == 0.0f);
+    CHECK(at(bar) == Catch::Approx(1.0f));
+    CHECK(at(bar + 100) == Catch::Approx(0.5f));
+    CHECK(at(bar + 4800) == Catch::Approx(1.0f)); // a tenth of a second later, round again
+    CHECK(at(bar + 2 * 4800 + 100) == Catch::Approx(0.5f));
+    CHECK(at(bar + 4799) == 0.0f);
+}
+
+TEST_CASE("A clip launched while stopped starts the transport, plays at once, and loops every its length", "[engine][clips]")
+{
+    Rig rig;
+    Region figure;
+    figure.length = 1920; // a second
+    figure.notes = { { 0, 240, 69, 1.0 } };
+    withClip(rig, figure);
+    rig.play(1);
+    rig.engine.launchClip(1, 3);
+    const auto out = rig.play(400);
+    CHECK(rig.engine.readout().playing);
+    CHECK(peak(out, 0, 0, 2000) > 0.01f);                // at once
+    CHECK(peak(out, 0, 40000, 48001) < 1e-4f);           // the note and its release over, until...
+    CHECK(out.channel(0)[48001] != 0.0f);                // ...round again, a second later
+    CHECK(peak(out, 0, 96000 - 6000, 96001) < 1e-4f);
+    CHECK(out.channel(0)[96001] != 0.0f);
+}
+
+TEST_CASE("A scene launches every clip in its row; tracks with none there play on", "[engine][clips]")
+{
+    Rig rig;
+    rig.change({ AddTrack { 0, TrackKind::instrument, -1, "One", "test-synth" }, AddTrack { 0, TrackKind::instrument, -1, "Two", "test-synth" },
+                 AddTrack { 0, TrackKind::instrument, -1, "Three", "test-synth" }, AddScene { {}, -1 }, AddScene { {}, -1 } }); // scene:4, scene:5
+    rig.change({ PutClip { 2, Clip { 0, 4, heldFor(3840) } }, PutClip { 3, Clip { 0, 5, heldFor(3840) } } }); // clip:6, clip:7
+    rig.change({ Set { Ref::project(), "launch-quantize", std::int64_t { 0 } } });
+    rig.engine.play();
+    rig.play(1);
+    rig.engine.launchClip(3, 7);
+    rig.play(2);
+    rig.engine.launchScene(4);
+    rig.play(2);
+    CHECK(rig.engine.plays(1).what == TrackPlay::What::song);
+    CHECK(rig.engine.plays(2).clip == 6);
+    CHECK(rig.engine.plays(3).clip == 7); // nothing of its own in scene 4, so it plays on
+
+    rig.engine.backToSong(0);
+    rig.play(2);
+    for (std::uint64_t track = 1; track <= 3; ++track)
+        CHECK(rig.engine.plays(track).what == TrackPlay::What::song);
+}
+
+TEST_CASE("A stopped track is silent until it goes back to the song", "[engine][clips]")
+{
+    Rig rig;
+    Region bars; // a note at the start of each of eight bars
+    bars.length = 8 * 3840;
+    for (Ticks at = 0; at < bars.length; at += 3840)
+        bars.notes.push_back({ at, 3000, 69, 1.0 });
+    rig.change({ AddTrack { 0, TrackKind::instrument, -1, "Lead", "test-synth" } });
+    rig.change({ AddRegion { 1, bars, -1 } });
+    rig.engine.play();
+    CHECK(peak(rig.play(10), 0) > 0.01f);
+
+    rig.engine.stopClip(1); // at bar 2
+    const auto stopped = rig.play(2 * barBlocks - 20); // to 10 blocks before bar 3
+    CHECK(rig.engine.plays(1).what == TrackPlay::What::stopped);
+    CHECK(peak(stopped, 0, barBlocks * block, (2 * barBlocks - 30) * block) < 1e-4f); // bar 2's note does not sound
+
+    rig.engine.backToSong(1); // at bar 3, whose note sounds
+    const auto back = rig.play(40);
+    CHECK(rig.engine.plays(1).what == TrackPlay::What::song);
+    CHECK(peak(back, 0, 0, 10 * block) < 1e-4f);
+    CHECK(peak(back, 0, 20 * block, 40 * block) > 0.01f);
+}
+
+TEST_CASE("A clip's notes end when it stops or another clip takes its place", "[engine][clips]")
+{
+    Rig rig;
+    withClip(rig, heldFor(4 * 3840)); // one note held through the whole clip
+    Region empty;
+    empty.length = 3840;
+    rig.change({ AddScene { {}, -1 } }); // scene:4
+    rig.change({ PutClip { 1, Clip { 0, 4, empty } } }); // clip:5
+    rig.engine.launchClip(1, 3);
+    CHECK(peak(rig.play(100), 0, 90 * block) > 0.01f);
+
+    rig.engine.launchClip(1, 5); // at bar 2: the held note would ring on if it were not ended
+    const auto replaced = rig.play(barBlocks);
+    CHECK(rig.engine.plays(1).clip == 5);
+    CHECK(peak(replaced, 0, replaced.samples() - 20 * block) < 1e-4f);
+
+    rig.engine.launchClip(1, 3);
+    rig.play(barBlocks);
+    rig.engine.stopClip(1);
+    const auto stopped = rig.play(barBlocks);
+    CHECK(peak(stopped, 0, stopped.samples() - 20 * block) < 1e-4f);
+}
+
+TEST_CASE("A launch waiting is not held back by a loop shorter than the quantize", "[engine][clips]")
+{
+    Rig rig;
+    withClip(rig, heldFor(3840));
+    rig.engine.setLoop(0, 1920, true);
+    rig.engine.play();
+    rig.play(1);
+    rig.engine.launchClip(1, 3); // waits for bar 2, which the loop never reaches: it happens where the loop goes round
+    rig.play(150);
+    CHECK(rig.engine.plays(1).what == TrackPlay::What::song);
+    rig.play(50);
+    CHECK(rig.engine.plays(1).clip == 3);
+}
+
+TEST_CASE("A clip that leaves the project sends its track back to the song", "[engine][clips]")
+{
+    Rig rig;
+    withClip(rig, heldFor(3840));
+    rig.engine.launchClip(1, 3);
+    rig.play(2);
+    REQUIRE(rig.engine.plays(1).clip == 3);
+    rig.change({ RemoveClip { 3 } });
+    rig.play(2);
+    CHECK(rig.engine.plays(1).what == TrackPlay::What::song);
+    CHECK(peak(rig.play(100), 0, 80 * block) < 1e-4f); // and its note ended
+}
+
+TEST_CASE("Launches are logged when asked for, and what each track plays when it changes", "[engine][clips]")
+{
+    auto sink = std::make_shared<log::MemorySink>();
+    log::use(sink);
+    Rig rig;
+    withClip(rig, heldFor(3840));
+    rig.engine.launchClip(1, 3);
+    rig.play(2);
+    rig.engine.tidy();
+    log::use(nullptr);
+    CHECK(sink->has("live", "launch_asked"));
+    const auto entries = sink->entries();
+    const auto plays = std::find_if(entries.begin(), entries.end(), [](const log::Entry& entry) { return entry.event == "track_plays"; });
+    REQUIRE(plays != entries.end());
+    CHECK(std::get<std::string>(plays->fields[1].value) == "clip:3");
 }

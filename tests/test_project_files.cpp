@@ -51,11 +51,23 @@ Project fullProject(History& history)
     history.apply({ AddRegion { 2, notes, -1 }, AddRecording { { 0, "Vocal take", "Vocal take 1.wav", 1, 44100.0, 5000 } }, AddRegion { 3, take, -1 },
                     Set { Ref::track(3), "armed", true }, Set { Ref::track(3), "input", std::int64_t { 2 } } },
                   person, "Regions");
-    // Grids on a track, a bus and the master (blocks 9 to 12), with cables, and an instrument's settings.
+    Clip loop;
+    loop.scene = 9; // the scene added in the same step
+    loop.content.length = 3840;
+    loop.content.notes = { { 0, 240, 36, 1.0 } };
+    Clip phrase;
+    phrase.scene = 9;
+    phrase.content.recording = 7;
+    phrase.content.frames = 2000;
+    phrase.content.fadeIn = 20;
+    history.apply({ AddScene { { 0, "Intro" }, -1 }, AddScene { { 0, "Drop" }, 0 }, PutClip { 2, loop }, PutClip { 3, phrase },
+                    Set { Ref::project(), "launch-quantize", std::int64_t { 1920 } } },
+                  person, "Clips");
+    // Grids on a track, a bus and the master (blocks 13 to 16), with cables, and an instrument's settings.
     history.apply({ Set { Ref::track(2), "instrument.outputs", 2.0 }, Set { Ref::track(2), "instrument.level", -3.0 },
                     AddBlock { Ref::track(2), { 0, "gain", { { "gain", -2.5 } } } }, AddBlock { Ref::track(2), { 0, "lfo", {} } },
-                    Connect { Ref::track(2), { { 0, 1 }, { 9, 0 } } }, Connect { Ref::track(2), { { 9, 0 }, { 0, 0 } } },
-                    Connect { Ref::track(2), { { 10, 0 }, { 9, 1 } } }, AddBlock { Ref::bus(4), { 0, "delay", { { "time", 375.0 } } } },
+                    Connect { Ref::track(2), { { 0, 1 }, { 13, 0 } } }, Connect { Ref::track(2), { { 13, 0 }, { 0, 0 } } },
+                    Connect { Ref::track(2), { { 14, 0 }, { 13, 1 } } }, AddBlock { Ref::bus(4), { 0, "delay", { { "time", 375.0 } } } },
                     AddBlock { Ref::master(), { 0, "gain", {} } } },
                   person, "Grids");
     return history.project();
@@ -137,6 +149,15 @@ TEST_CASE("Every operation is written and read back the same", "[files]")
     Bus bus;
     bus.id = 9;
     bus.name = "Echo";
+    const auto clip = [](std::uint64_t id) {
+        Clip made;
+        made.id = id;
+        made.scene = 13;
+        made.content.name = "Loop";
+        made.content.length = 960;
+        made.content.notes = { { 0, 120, 40, 0.75 } };
+        return made;
+    };
 
     const std::vector<Operation> operations {
         AddTrack { 0, TrackKind::audio, 2, "Vox", "test-synth" }, RemoveTrack { 7 }, RestoreTrack { track, 1 }, MoveTrack { 7, 0 },
@@ -147,11 +168,13 @@ TEST_CASE("Every operation is written and read back the same", "[files]")
         SetMeter { 4, Meter { 5, 4 } }, RemoveMeter { 4 }, SetTempo { 960, 140.0 }, RemoveTempo { 960 },
         SetKey { 1920, Key { 11, 13 } }, RemoveKey { 1920 }, AddRecording { { 10, "Take", "Take 1.wav", 2, 48000.0, 480 } },
         RemoveRecording { 10 }, AddRegion { 7, take(), 0 }, RemoveRegion { 11 }, ReplaceRegion { take() }, MoveRegion { 11, 960, 7 },
-        SplitRegion { 11, 480, 12 }, AddBlock { Ref::master(), { 0, "lfo", { { "rate", 0.5 } } } },
+        SplitRegion { 11, 480, 12 }, AddScene { { 0, "Verse" }, 1 }, AddScene { { 13, "Chorus" }, -1 }, RemoveScene { 13 },
+        MoveScene { 13, 0 }, PutClip { 7, clip(0) }, PutClip { 7, clip(14) }, RemoveClip { 14 },
+        AddBlock { Ref::master(), { 0, "lfo", { { "rate", 0.5 } } } },
         AddBlock { Ref::bus(9), { 13, "delay", {} } }, RemoveBlock { 13 }, Connect { Ref::track(7), { { 0, 1 }, { 13, 0 } } },
         Disconnect { Ref::bus(9), { { 13, 0 }, { 0, 0 } } },
     };
-    REQUIRE(operations.size() == std::variant_size_v<Operation> + 4);
+    REQUIRE(operations.size() == std::variant_size_v<Operation> + 6);
 
     for (const auto& operation : operations)
     {
@@ -161,6 +184,52 @@ TEST_CASE("Every operation is written and read back the same", "[files]")
         REQUIRE(std::holds_alternative<Operation>(read));
         CHECK(written(std::get<Operation>(read)) == written(operation));
     }
+
+    // A set of a scene's or a clip's property names it as text.
+    for (const auto& operation : std::vector<Operation> { Set { Ref::scene(13), "name", std::string { "Bridge" } }, Set { Ref::clip(14), "gain", -2.5 },
+                                                          Set { Ref::project(), "launch-quantize", std::int64_t { 0 } } })
+    {
+        const auto read = files::operationFromJson(files::toJson(operation));
+        REQUIRE(std::holds_alternative<Operation>(read));
+        CHECK(std::get<Set>(std::get<Operation>(read)).target == std::get<Set>(operation).target);
+        CHECK(written(std::get<Operation>(read)) == written(operation));
+    }
+}
+
+TEST_CASE("A project saved before clips opens with no scenes, and launches waiting for the next bar", "[files][clips]")
+{
+    Project project;
+    auto json = files::toJson(project);
+    json.getDynamicObject()->removeProperty("scenes");
+    json.getDynamicObject()->removeProperty("launchQuantize");
+    const auto read = files::projectFromJson(json);
+    REQUIRE(std::holds_alternative<Project>(read));
+    CHECK(std::get<Project>(read).scenes.empty());
+    CHECK(std::get<Project>(read).launchQuantize == 3840);
+}
+
+TEST_CASE("A clip in a scene that is not there is dropped on opening; two in one slot are refused", "[files][clips]")
+{
+    Project project;
+    History history { project };
+    Clip loop;
+    loop.scene = 2;
+    loop.content.length = 960;
+    REQUIRE(history.apply({ AddTrack { 0, TrackKind::instrument, -1, "Keys", "test-synth" }, AddScene { {}, -1 }, PutClip { 1, loop } }, person, "Set up").ok);
+
+    auto missing = project;
+    missing.scenes.clear();
+    auto read = files::projectFromJson(files::toJson(missing));
+    REQUIRE(std::holds_alternative<Project>(read));
+    CHECK(std::get<Project>(read).track(1)->clips.empty());
+
+    auto twice = project;
+    twice.tracks[0].clips.push_back(twice.tracks[0].clips[0]);
+    twice.tracks[0].clips[1].id = 9;
+    twice.nextId = 10;
+    read = files::projectFromJson(files::toJson(twice));
+    REQUIRE(std::holds_alternative<Error>(read));
+    CHECK(std::get<Error>(read).message.find("two clips") != std::string::npos);
 }
 
 TEST_CASE("A file that is not a project, or from a newer CygnusX2, is refused with a reason", "[files]")

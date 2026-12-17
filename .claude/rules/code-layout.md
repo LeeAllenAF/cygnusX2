@@ -12,12 +12,12 @@ updated: 2026-12-17
 
 | Folder | What | May use |
 |---|---|---|
-| `src/core` | plain C++20: the project model, time, operations and undo, the catalog of instruments and blocks, the log, the version. See [the core model](core-model.md) | the standard library only. It does not link JUCE, so a JUCE include there does not compile |
+| `src/core` | plain C++20: the project model, time, operations and undo, To Song and To Clip, the catalog of instruments and blocks, the log, the version. See [the core model](core-model.md) | the standard library only. It does not link JUCE, so a JUCE include there does not compile |
 | `src/files` | projects on disk: JSON, the project folder, the journal, and the audio folder's WAV files | core and JUCE |
-| `src/engine` | plays a project: plans, the transport and click, grids, instruments, mixing. See [the engine](engine.md) | core; no JUCE |
+| `src/engine` | plays a project: plans, the transport and click, grids, instruments, mixing, clips. See [the engine](engine.md) | core; no JUCE |
 | `src/io` | the audio interface and MIDI inputs | engine and JUCE |
-| `src/app` | the JUCE app: `Main.cpp`, the `Studio` (the project in its folder, recording and bouncing), and `MainWindow` | everything above |
-| `tests` | Catch2 tests of the core, the engine and projects on disk, one file a part (`test_grid_operations.cpp` for editing grids, `test_catalog.cpp` for the engine against the catalog) | core, engine, files and Catch2 |
+| `src/app` | the JUCE app: `Main.cpp`, the `Studio` (the project in its folder, recording, bouncing, launching clips), and `MainWindow` | everything above |
+| `tests` | Catch2 tests of the core, the engine and projects on disk, one file a part (`test_grid_operations.cpp` for editing grids, `test_catalog.cpp` for the engine against the catalog, `test_clips.cpp` for clips and scenes) | core, engine, files and Catch2 |
 
 More layers come as the design settles. Each gets a row here, and a check if the line between them matters.
 

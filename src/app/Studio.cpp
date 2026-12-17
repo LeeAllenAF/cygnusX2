@@ -1,5 +1,6 @@
 #include "app/Studio.h"
 
+#include "core/Clips.h"
 #include "core/Log.h"
 
 #include <algorithm>
@@ -35,6 +36,26 @@ Region demoRegion()
     return region;
 }
 
+// Another figure, for the synth's clip in scene 1: launched, it takes the synth over from the song's figure.
+Region demoClip()
+{
+    Region content;
+    content.name = "Riff";
+    content.length = 2 * 4 * ticksPerQuarter; // two bars of 4/4
+    const int riff[] = { 57, 60, 64, 69, 72, 69, 64, 60 };
+    for (int i = 0; i < 8; ++i)
+        content.notes.push_back({ i * ticksPerQuarter, ticksPerQuarter / 2, riff[i], 0.8 });
+    return content;
+}
+
+// When a launch asked for now happens, in a few words.
+juce::String whenLaunched(const Project& project, bool playing)
+{
+    if (!playing || project.launchQuantize == 0)
+        return "now";
+    return project.launchQuantize == 4 * ticksPerQuarter ? "at the next bar" : "at the next launch point";
+}
+
 } // namespace
 
 Studio::Studio(bool withDevices)
@@ -68,10 +89,14 @@ Studio::Studio(bool withDevices)
 
     if (project_.tracks.empty())
     {
+        // The three tracks take the ids from `first`, then the figure, scene 1 and the synth's clip in it.
+        const auto first = project_.nextId;
         auto figure = demoRegion();
-        figure.id = project_.nextId + 3; // after the three tracks
+        figure.id = first + 3;
+        const Clip riff { first + 5, first + 4, demoClip() };
         history_.apply({ AddTrack { 0, TrackKind::instrument, -1, "Synth", "test-synth" }, AddTrack { 0, TrackKind::instrument, -1, "Kit", "test-kit" },
-                         AddTrack { 0, TrackKind::audio, -1, "Audio", {} }, AddRegion { project_.nextId, figure, -1 } },
+                         AddTrack { 0, TrackKind::audio, -1, "Audio", {} }, AddRegion { first, figure, -1 }, AddScene { { first + 4, "Scene 1" }, -1 },
+                         PutClip { first, riff } },
                        Author { Author::Who::system, {} }, "The demo tracks");
         if (folder_ != juce::File {})
             save();
@@ -232,6 +257,54 @@ void Studio::bounce(std::uint64_t id)
     say(outcome.ok ? juce::String(name) + " is on a new audio track, in " + juce::String(regions) + (regions == 1 ? " region." : " regions.")
                    : juce::String(outcome.error.message));
     log::info("record", "bounced", { { "track", toText(Ref::track(id)) }, { "regions", static_cast<std::int64_t>(regions) }, { "seconds", seconds } });
+}
+
+void Studio::launchScene(std::size_t row)
+{
+    if (row >= project_.scenes.size())
+        return say("There is no scene " + juce::String(row + 1) + " yet.");
+    const auto& scene = project_.scenes[row];
+    const auto when = whenLaunched(project_, engine_.readout().playing);
+    engine_.launchScene(scene.id);
+    say(juce::String(scene.name) + " starts " + when + ".");
+}
+
+void Studio::backToSong()
+{
+    engine_.backToSong(0);
+    say("Every track goes back to the song " + whenLaunched(project_, engine_.readout().playing) + ".");
+}
+
+void Studio::stopClip(std::uint64_t track)
+{
+    const auto* found = project_.track(track);
+    if (found == nullptr)
+        return;
+    engine_.stopClip(track);
+    say(juce::String(found->name) + " stops " + whenLaunched(project_, engine_.readout().playing) + ".");
+}
+
+void Studio::toSong(std::uint64_t track, std::size_t row)
+{
+    const auto* found = project_.track(track);
+    if (found == nullptr)
+        return;
+    if (row >= project_.scenes.size())
+        return say("There is no scene " + juce::String(row + 1) + " yet.");
+    const auto& scene = project_.scenes[row];
+    const auto clip = std::find_if(found->clips.begin(), found->clips.end(), [&](const Clip& c) { return c.scene == scene.id; });
+    if (clip == found->clips.end())
+        return say(juce::String(found->name) + " has no clip in " + juce::String(scene.name) + ".");
+
+    const auto at = std::max<Ticks>(0, std::llround(engine_.readout().ticks));
+    const auto name = juce::String(clip->content.name);
+    const auto prepared = clipToSong(project_, clip->id, at, 1);
+    if (prepared.error)
+        return say(juce::String(prepared.error->message));
+    const auto outcome = history_.apply(prepared.operations, person, "To Song");
+    const auto where = project_.time.meters.position(at);
+    say(outcome.ok ? name + " is in the song at bar " + juce::String(where.bar + 1) + ", beat " + juce::String(where.beat + 1) + "."
+                   : juce::String(outcome.error.message));
 }
 
 void Studio::timerCallback()
