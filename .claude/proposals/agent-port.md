@@ -8,7 +8,7 @@ updated: 2026-12-17
 
 # The agent port: review and proposal
 
-**Status: partly decided (see [decided](#decided-2026-12-17)), nothing built.** From a review of Junk Synth's `docs/AGENT.md`, `src/agent/`, the bandmate and
+**Status: partly decided (see [decided](#decided-2026-12-17)); built 2026-12-17 as [the agent port](../rules/agent-port.md).** From a review of Junk Synth's `docs/AGENT.md`, `src/agent/`, the bandmate and
 `scripts/synth.py`, on 2026-12-17. Paths are Junk Synth's. Read with [core.md](core.md): the port rests on its operations.
 
 ## What it was
@@ -125,4 +125,5 @@ the cloud cannot reach a port on the laptop; that would need a tunnel, and is no
 
 1. **Live timing:** is "at the next bar" with lookahead precise enough for playing with the bandmate, or should agents send
    MIDI-like events to a timed queue too?
-2. **What first:** the port can come before the interface, so agents can test the core as it grows. Agreed?
+2. **What first:** the port came before the interface, on 2026-12-17, as part of finishing the core's backend; agents can
+   test the core as it grows. Still for the person to confirm.

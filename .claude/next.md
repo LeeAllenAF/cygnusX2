@@ -19,11 +19,16 @@ from this file when it is done.
 Both were answered on 2026-12-17; their "Decided" sections say what. Still open: how precise live timing must be, and
 whether the port comes before the interface.
 
-Step 1 of the core's order of work (the model, time, operations and undo, the log, saving) was built on 2026-12-17 on the
-branch `core-model` and merged: see [the core model](rules/core-model.md). Step 2, the engine, was built the same day on the
-branch `engine`: see [the engine](rules/engine.md). Step 3, audio (recordings, regions, recording, bouncing), followed on
-the branch `audio`. Next, on the person's word: grids in the project with operations to edit them, clips and scenes, the
-agent port (step 4), or the design pass for the interface.
+Steps 1 to 3 of the core's order of work (the model, the engine, audio) were built on 2026-12-17 and merged. The rest of
+the backend followed the same day on the branch `backend`, made of `controls` (a catalog of instruments and blocks, grids in
+the project with the operations to edit them, settings), `clips` (clips and scenes, the live view's model and engine) and
+`agent-port` (step 4, MCP and HTTP on 127.0.0.1, a silent copy): see [the core model](rules/core-model.md),
+[the engine](rules/engine.md) and [the agent port](rules/agent-port.md). The choices made while building, which the person
+has yet to confirm, are listed in [the core proposal](proposals/core.md#chosen-while-building-2026-12-17).
+
+Next, on the person's word: the talk about instruments and effects (the catalog in `src/core/Catalog.cpp` is where each one
+is described, and its sound goes in `src/engine`), automation lanes with it, and the interface shell (step 5) once its
+design is agreed.
 
 ## 1. The CI, not started
 

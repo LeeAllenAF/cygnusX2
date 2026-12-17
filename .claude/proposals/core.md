@@ -8,11 +8,14 @@ updated: 2026-12-17
 
 # The application core: a proposal
 
-**Status: partly decided, nothing built.** Written 2026-12-17 from the person's goals for the rebuild, and from three surveys
-of Junk Synth (its model, its interface, its agent port). The person answered its questions the same day; see
-[decided](#decided-2026-12-17). Steps 1, 2 and 3 of the order of work were built the same day: see
-[the core model](../rules/core-model.md) and [the engine](../rules/engine.md), which also say where they differ from this. Once confirmed, the parts become documents in `.claude/rules/` and the
-work is done in the order at the end. The agent port has its own proposal: [agent-port.md](agent-port.md).
+**Status: partly decided; steps 1 to 4 built.** Written 2026-12-17 from the person's goals for the rebuild, and from three
+surveys of Junk Synth (its model, its interface, its agent port). The person answered its questions the same day; see
+[decided](#decided-2026-12-17). Steps 1, 2 and 3 of the order of work were built the same day, then grids in the project
+with a catalog of instruments and blocks, clips and scenes, and step 4, the agent port: see
+[the core model](../rules/core-model.md), [the engine](../rules/engine.md) and [the agent port](../rules/agent-port.md),
+which also say where they differ from this. Choices made while building, which the person has not yet confirmed, are
+[below](#chosen-while-building-2026-12-17). Next come the interface shell (step 5) and the modules (step 6). The agent port
+has its own proposal: [agent-port.md](agent-port.md).
 
 ## What the core is
 
@@ -170,3 +173,32 @@ The person's answers to this proposal's questions:
 5. **The smallest screen is 1280×720.**
 6. **The agent port:** MCP first, with plain HTTP and an event stream beside it, from one schema; no tokens or scopes in
    the first round. The alternatives weighed are in [agent-port.md](agent-port.md#other-ways-than-an-http-port).
+
+## Chosen while building, 2026-12-17
+
+The person asked for the rest of the core's backend to be finished, with any open question decided and reported. These are
+those decisions, for the person to confirm or change:
+
+- **One catalog** (`src/core/Catalog.h`) describes every instrument and block: settings with units, ranges and standards,
+  and ports. The model checks edits against it, `describe` gives it to agents, and tests hold the engine to it.
+- **A grid with no cables plays straight through**, so a new track or an old project needs nothing; once a grid has a
+  cable, only cables carry its sound.
+- **Settings are set one by one**: `"<setting>"` on a block, `"instrument.<setting>"` on a track, refused outside their
+  range. Only those set are saved.
+- **A track keeps its instrument's settings** when its instrument changes, and uses them again if it comes back.
+- **An output cannot vanish under a cable**: changing the instrument, or a kit's number of outputs, is refused (`in-use`)
+  while a cable uses an output that would go.
+- **An unknown instrument id is allowed** and plays nothing, so a project from a later version still opens.
+- **Turning a knob rebuilds nothing** (settings are atomics), and changing a grid's cables rebuilds only that grid, so
+  notes that sound go on.
+- **Clips:** a clip's content starts at 0; the launch quantize counts ticks from 0 and ignores the meter; a clip keeps its
+  own time through loops and jumps; stopping carries out waiting launches; a removed clip sends its track back to the
+  song; a recording a clip plays cannot leave the pool.
+- **Timing:** a position due exactly on a sample now lands on it (a millionth of a sample's allowance); before, it could
+  land one early. This changes region notes at exact boundaries too.
+- **The agent port:** it speaks MCP's current version (2026-07-28, no `initialize`) and the 2025 ones; `apply`'s tool
+  schema names the operations and `describe` spells them out, which keeps the tool list near 9 KB; a silent copy runs a
+  real-time clock with no devices, shows no window, and quits on `POST /quit`.
+- **Left for later, on purpose:** automation lanes (settings that move with the song) wait for the talk about instruments
+  and effects, as they shape both; rigs as data come after the modules (step 7); recording polish (latency compensation,
+  count-in, punch, takes in a loop); sample-accurate timing for notes played live; the CI and a Linux build.
