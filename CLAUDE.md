@@ -32,6 +32,7 @@ Each document also loads by itself when you work on the files it explains.
 | write or change anything in `.claude/` | [the documents](.claude/rules/agent-docs.md) |
 | are unsure which agent you are, or touch `play/` | [contexts](.claude/rules/contexts.md) |
 | lost time to something, or review how CygnusX2 is made | [lessons](.claude/lessons.md) |
+| are asked to continue, or start new work | [next](.claude/next.md): what was left unfinished |
 
 ## Always
 
