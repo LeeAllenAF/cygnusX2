@@ -189,10 +189,38 @@ struct SplitRegion
     std::uint64_t newId = 0; // 0 for a new one
 };
 
+// Puts a block of a kind in the catalog on the grid of a track, a bus or the master, with any settings. Its id is the
+// project's; 0 for a new one.
+struct AddBlock
+{
+    Ref owner;
+    GridBlock block;
+};
+
+// Takes a block off its grid, with every cable that touches it.
+struct RemoveBlock
+{
+    std::uint64_t id = 0;
+};
+
+// Joins two ports on a grid. Refused if their signals differ, if they are joined already, or if sound would come back
+// round to where it left.
+struct Connect
+{
+    Ref owner;
+    GridCable cable;
+};
+
+struct Disconnect
+{
+    Ref owner;
+    GridCable cable;
+};
+
 using Operation = std::variant<AddTrack, RemoveTrack, RestoreTrack, MoveTrack, AddGroup, RemoveGroup, RestoreGroup, AddBus,
                                RemoveBus, RestoreBus, Set, SetOutput, SetSend, RemoveSend, SetMeter, RemoveMeter, SetTempo,
                                RemoveTempo, SetKey, RemoveKey, AddRecording, RemoveRecording, AddRegion, RemoveRegion,
-                               ReplaceRegion, MoveRegion, SplitRegion>;
+                               ReplaceRegion, MoveRegion, SplitRegion, AddBlock, RemoveBlock, Connect, Disconnect>;
 
 // "add-track", "set", "set-meter"...
 std::string_view operationName(const Operation& operation);

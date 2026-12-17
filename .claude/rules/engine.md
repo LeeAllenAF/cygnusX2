@@ -29,9 +29,13 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 ```
 
 - **A Plan** is everything one block needs, made on the message thread and never touched there again once handed over.
-- **States outlast plans:** `TrackState` (the instrument, its output buffer, its grid, the fader's last value) and
-  `MixState` (a bus or the master) are kept by id. A change to the project reuses them, so a note that is sounding goes on.
-  A new instrument, sample rate or block size makes a new state.
+- **States outlast plans:** `TrackState` (the instrument, its output buffer, the fader's last value), `MixState` (a bus or
+  the master) and `GridState` (a built grid and the structure it was built for) are kept by id. A change to the project
+  reuses them, so a note that is sounding goes on. A new instrument, a change to its outputs, a sample rate or block size
+  makes a new `TrackState`; a change to a grid's blocks or cables builds only the grid again, so notes go on.
+- **Settings move without a rebuild.** Instruments and blocks keep their settings as atomics (`SettingValues` in
+  `Settings.h`, in the catalog's order); `update` sets them on the states it keeps, and the audio thread reads them each
+  block.
 - **Commands** from the message thread (`play`, `stop`, `locate`, `setLoop`, `setClick`, `setRecording`, `note`) and notes
   from the MIDI thread (`midiNote`) go through lock-free queues, one for each thread that sends.
 
@@ -58,8 +62,9 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 |---|---|---|
 | Queues | `Fifo.h` | one sender, one receiver, never waits or allocates |
 | Buffers | `Buffer.h` | channels of samples, made off the audio thread at the largest block |
-| Instruments | `Instrument.h`, `Instruments.cpp` | typed outputs; `test-synth` (one stereo output) and `test-kit` (four, one a drum) |
-| The grid | `Grid.h`, `Grid.cpp` | blocks with audio and modulation ports, cables, built in play order, loops refused. Blocks: `gain`, `delay`, `lfo` |
+| Instruments | `Instrument.h`, `Instruments.cpp` | typed outputs and settings, as the catalog has them; `test-synth` (level, attack, release, octave; one stereo output) and `test-kit` (level; one to four outputs, the pads counted round them) |
+| Settings | `Settings.h` | an instrument's or a block's settings as atomics, set on the message thread, read on the audio thread |
+| The grid | `Grid.h`, `Grid.cpp` | blocks with audio and modulation ports, cables, built in play order from a project's `GridLayout`, loops refused. Blocks: `gain`, `delay`, `lfo`, with ports and settings from the catalog |
 | Transport | `Transport.h`, `Transport.cpp` | playhead, where play started (stop returns there), the loop; splits a block at the loop's end |
 | The engine | `Engine.h`, `Engine.cpp` | plans, mixing, the click, metrics |
 | Devices | `src/io/AudioHost.*` | any audio output, MIDI from the inputs turned on in the settings |
@@ -72,7 +77,10 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
   it passing and give it what you add.
 - **Make things on the message thread**: buffers, grids, instruments, plans. Never free on the audio thread: hand back.
 - **A grid is for effects and modulation**; instruments are not grids (decided 2026-12-17). A track's grid has a point for
-  each instrument output; a bus's and the master's have one stereo input.
+  each instrument output; a bus's and the master's have one stereo input. With no cables it plays straight through.
+- **The engine follows the catalog.** An instrument's or block's ports and settings are those in `src/core/Catalog.h`; the
+  tests "The engine's instruments/blocks are as the catalog describes them" hold them to it. A grid the project allowed but
+  the engine cannot build plays straight through, and says why.
 - **Mixing**: a balance pan (the far side turns down); faders move smoothly over a block; mute silences the strip and its
   sends; a soloed track silences tracks that are not; pre-fader sends leave before the fader.
 - **Devices are generic.** No code knows a device by name. MIDI inputs stay closed until turned on in the settings: opening
@@ -86,6 +94,7 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 | `engine` | `prepared` | a device starts | sample_rate, max_block |
 | `engine` | `plan_made` (debug) | the project changed | tracks, busses |
 | `engine` | `unknown_instrument` | a track asks for an instrument that does not exist | track, instrument |
+| `engine` | `grid_refused` | a grid the engine cannot build, which then plays straight through | owner, reason |
 | `audio` | `device_started`, `device_stopped`, `device_error`, `device_failed`, `devices_changed` | | device, type, sample_rate, block, output_latency_ms, midi_inputs, message |
 | `audio` | `metrics` | every 10 seconds while devices are open | load, peak_load, overloads, blocks, capture_overruns, playing, recording, and xruns when the device counts them |
 | `app` | `started`, `stopped` | | version |
@@ -94,8 +103,6 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 
 ## Not yet
 
-- Grids in the project, and operations to edit them: the grid runs, tested with blocks built in code, but every grid is
-  "through" for now.
 - Clips and scenes; sample-accurate timing for notes played live (they land at the start of the next block; notes from
   regions are exact); tempo changes inside a block (they wait for the next).
 - Recording: no count-in, punch or takes in a loop yet; no compensation for the interface's latency, so a take lands a few

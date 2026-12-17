@@ -51,6 +51,13 @@ Project fullProject(History& history)
     history.apply({ AddRegion { 2, notes, -1 }, AddRecording { { 0, "Vocal take", "Vocal take 1.wav", 1, 44100.0, 5000 } }, AddRegion { 3, take, -1 },
                     Set { Ref::track(3), "armed", true }, Set { Ref::track(3), "input", std::int64_t { 2 } } },
                   person, "Regions");
+    // Grids on a track, a bus and the master (blocks 9 to 12), with cables, and an instrument's settings.
+    history.apply({ Set { Ref::track(2), "instrument.outputs", 2.0 }, Set { Ref::track(2), "instrument.level", -3.0 },
+                    AddBlock { Ref::track(2), { 0, "gain", { { "gain", -2.5 } } } }, AddBlock { Ref::track(2), { 0, "lfo", {} } },
+                    Connect { Ref::track(2), { { 0, 1 }, { 9, 0 } } }, Connect { Ref::track(2), { { 9, 0 }, { 0, 0 } } },
+                    Connect { Ref::track(2), { { 10, 0 }, { 9, 1 } } }, AddBlock { Ref::bus(4), { 0, "delay", { { "time", 375.0 } } } },
+                    AddBlock { Ref::master(), { 0, "gain", {} } } },
+                  person, "Grids");
     return history.project();
 }
 
@@ -120,6 +127,10 @@ TEST_CASE("Every operation is written and read back the same", "[files]")
     track.id = 7;
     track.name = "Lead";
     track.strip.sends.push_back({ 4, -6.0, true });
+    track.instrument = "test-kit";
+    track.instrumentSettings = { { "outputs", 2.0 } };
+    track.grid.blocks.push_back({ 13, "delay", { { "mix", 0.5 } } });
+    track.grid.cables.push_back({ { 0, 1 }, { 13, 0 } });
     Group group;
     group.id = 8;
     group.name = "Keys";
@@ -136,13 +147,17 @@ TEST_CASE("Every operation is written and read back the same", "[files]")
         SetMeter { 4, Meter { 5, 4 } }, RemoveMeter { 4 }, SetTempo { 960, 140.0 }, RemoveTempo { 960 },
         SetKey { 1920, Key { 11, 13 } }, RemoveKey { 1920 }, AddRecording { { 10, "Take", "Take 1.wav", 2, 48000.0, 480 } },
         RemoveRecording { 10 }, AddRegion { 7, take(), 0 }, RemoveRegion { 11 }, ReplaceRegion { take() }, MoveRegion { 11, 960, 7 },
-        SplitRegion { 11, 480, 12 },
+        SplitRegion { 11, 480, 12 }, AddBlock { Ref::master(), { 0, "lfo", { { "rate", 0.5 } } } },
+        AddBlock { Ref::bus(9), { 13, "delay", {} } }, RemoveBlock { 13 }, Connect { Ref::track(7), { { 0, 1 }, { 13, 0 } } },
+        Disconnect { Ref::bus(9), { { 13, 0 }, { 0, 0 } } },
     };
-    REQUIRE(operations.size() == std::variant_size_v<Operation> + 3);
+    REQUIRE(operations.size() == std::variant_size_v<Operation> + 4);
 
     for (const auto& operation : operations)
     {
         const auto read = files::operationFromJson(files::toJson(operation));
+        INFO(written(operation));
+        INFO((std::holds_alternative<Error>(read) ? std::get<Error>(read).message : std::string {}));
         REQUIRE(std::holds_alternative<Operation>(read));
         CHECK(written(std::get<Operation>(read)) == written(operation));
     }

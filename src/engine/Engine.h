@@ -17,6 +17,7 @@ namespace cygnus::engine {
 struct Plan;
 struct TrackState;
 struct MixState;
+struct GridState;
 
 // How the engine is doing, for the window, the log and agents.
 struct Readout
@@ -162,6 +163,8 @@ private:
     std::map<std::uint64_t, std::shared_ptr<TrackState>> tracks_;
     std::map<std::uint64_t, std::shared_ptr<MixState>> busses_;
     std::shared_ptr<MixState> master_;
+    std::map<std::uint64_t, std::shared_ptr<GridState>> trackGrids_, busGrids_;
+    std::shared_ptr<GridState> masterGrid_;
 
     // The audio thread's.
     Plan* current_ = nullptr;

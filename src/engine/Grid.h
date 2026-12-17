@@ -37,8 +37,9 @@ struct Channels
     int count = 0;
 };
 
-// An effect, or a source of modulation. set() and prepare() are called on the message thread before it plays; process()
-// on the audio thread, where it never allocates, locks or waits.
+// An effect, or a source of modulation, as the catalog (core/Catalog.h) describes it. prepare() is called on the message
+// thread before it plays; set() on the message thread at any time, since settings are atomics; process() on the audio
+// thread, where it never allocates, locks or waits.
 class Block
 {
 public:
@@ -59,10 +60,10 @@ public:
 std::unique_ptr<Block> makeBlock(std::string_view kind);
 std::vector<std::string_view> blockKinds();
 
-// What a grid is made of, as plain data: what will be saved in a project once grids can be edited.
+// What a grid is made of, as plain data: the engine's copy of a GridLayout in the project.
 struct BlockSpec
 {
-    std::uint32_t id = 0; // from 1; 0 stands for the grid itself
+    std::uint64_t id = 0; // not 0, which stands for the grid itself
     std::string kind;
     std::vector<std::pair<std::string, double>> settings;
 };
@@ -71,7 +72,7 @@ struct BlockSpec
 // end, its output.
 struct End
 {
-    std::uint32_t block = 0;
+    std::uint64_t block = 0;
     int port = 0;
 };
 
@@ -104,6 +105,9 @@ public:
 
     const std::vector<Port>& points() const { return points_; }
 
+    // Moves a block's setting while the grid plays, on the message thread. Returns why it cannot, or nothing.
+    std::optional<std::string> set(std::uint64_t block, std::string_view setting, double value);
+
 private:
     // Where an input's samples come from: a block's output, or (node -1) an input point of the grid.
     struct Source
@@ -114,6 +118,7 @@ private:
 
     struct Node
     {
+        std::uint64_t id = 0;
         std::unique_ptr<Block> block;
         std::vector<Buffer> inputs, outputs;
         std::vector<std::vector<Source>> feeds; // for each input, what is added into it

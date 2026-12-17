@@ -72,8 +72,63 @@ bool Project::exists(Ref ref) const
         case Kind::bus: return bus(ref.id) != nullptr;
         case Kind::recording: return recording(ref.id) != nullptr;
         case Kind::region: return region(ref.id).has_value();
+        case Kind::block: return block(ref.id).has_value();
     }
     return false;
+}
+
+GridLayout* Project::grid(Ref owner)
+{
+    return const_cast<GridLayout*>(static_cast<const Project&>(*this).grid(owner));
+}
+
+const GridLayout* Project::grid(Ref owner) const
+{
+    if (owner.kind == Kind::master)
+        return &master.grid;
+    if (owner.kind == Kind::track)
+        if (const auto* found = track(owner.id))
+            return &found->grid;
+    if (owner.kind == Kind::bus)
+        if (const auto* found = bus(owner.id))
+            return &found->grid;
+    return nullptr;
+}
+
+std::optional<Project::BlockPlace> Project::block(std::uint64_t id)
+{
+    const auto search = [&](Ref owner, GridLayout& layout) -> std::optional<BlockPlace> {
+        for (std::size_t i = 0; i < layout.blocks.size(); ++i)
+            if (layout.blocks[i].id == id)
+                return BlockPlace { owner, &layout, i };
+        return std::nullopt;
+    };
+    for (auto& found : tracks)
+        if (auto place = search(Ref::track(found.id), found.grid))
+            return place;
+    for (auto& found : busses)
+        if (auto place = search(Ref::bus(found.id), found.grid))
+            return place;
+    return search(Ref::master(), master.grid);
+}
+
+std::optional<Project::BlockPlace> Project::block(std::uint64_t id) const
+{
+    return const_cast<Project&>(*this).block(id);
+}
+
+std::vector<PortInfo> Project::gridPoints(Ref owner) const
+{
+    const PortInfo stereo { "in", PortSignal::audio, 2 };
+    if (owner.kind != Kind::track)
+        return { stereo };
+    const auto* found = track(owner.id);
+    if (found == nullptr)
+        return {};
+    if (found->kind == TrackKind::audio)
+        return { stereo };
+    const auto* instrument = instrumentCalled(found->instrument);
+    return instrument == nullptr ? std::vector<PortInfo> {} : instrumentOutputs(*instrument, found->instrumentSettings);
 }
 
 Recording* Project::recording(std::uint64_t id) { return findById(recordings, id); }

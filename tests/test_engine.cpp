@@ -129,6 +129,15 @@ TEST_CASE("Nothing on the audio thread allocates", "[engine]")
     rig.change({ SetSend { Ref::track(1), 3, -6.0, false }, SetOutput { Ref::track(2), Ref::bus(3) }, SetMeter { 1, Meter { 7, 8 } },
                  AddRegion { 1, figure, -1 }, AddRegion { 4, take, -1 }, Set { Ref::track(4), "armed", true }, Set { Ref::track(4), "monitor", true },
                  Set { Ref::track(1), "armed", true } });
+    // Grids on a track (an LFO moving a gain into a delay: blocks 8 to 10), on the kit's second output, on the bus and on
+    // the master. The regions above are 6 and 7.
+    rig.change({ AddBlock { Ref::track(1), { 0, "gain", {} } }, AddBlock { Ref::track(1), { 0, "lfo", { { "rate", 5.0 } } } },
+                 AddBlock { Ref::track(1), { 0, "delay", {} } } });
+    rig.change({ Connect { Ref::track(1), { { 0, 0 }, { 8, 0 } } }, Connect { Ref::track(1), { { 9, 0 }, { 8, 1 } } },
+                 Connect { Ref::track(1), { { 8, 0 }, { 10, 0 } } }, Connect { Ref::track(1), { { 10, 0 }, { 0, 0 } } },
+                 AddBlock { Ref::track(2), { 11, "delay", {} } }, Connect { Ref::track(2), { { 0, 1 }, { 11, 0 } } },
+                 Connect { Ref::track(2), { { 11, 0 }, { 0, 0 } } }, AddBlock { Ref::bus(3), { 0, "delay", {} } },
+                 AddBlock { Ref::master(), { 0, "gain", { { "gain", -3.0 } } } } });
     Buffer in { 2, block };
     std::fill_n(in.channel(0), block, 0.01f);
     std::fill_n(in.channel(1), block, -0.01f);
@@ -294,6 +303,59 @@ TEST_CASE("Splitting a block at the loop's end", "[engine]")
     CHECK(stretches[0].to == 480.0);
     CHECK(stretches[1].offset == 2000);
     CHECK(stretches[1].from == Catch::Approx(0.0).margin(1e-9));
+}
+
+TEST_CASE("A track's grid comes from the project, and its settings move without a rebuild", "[engine][grid]")
+{
+    Rig rig;
+    rig.change({ AddTrack { 0, TrackKind::instrument, -1, "Lead", "test-synth" } });
+    rig.engine.note(1, 69, 1.0f, true);
+    const auto open = peak(rig.play(20), 0, 10 * block);
+    REQUIRE(open > 0.05f);
+
+    // A gain at its lowest silences the track once cables carry the sound.
+    rig.change({ AddBlock { Ref::track(1), { 0, "gain", { { "gain", -120.0 } } } } });
+    CHECK(peak(rig.play(4), 0) == Catch::Approx(open).margin(0.02)); // no cables: still straight through
+    rig.change({ Connect { Ref::track(1), { { 0, 0 }, { 2, 0 } } }, Connect { Ref::track(1), { { 2, 0 }, { 0, 0 } } } });
+    CHECK(peak(rig.play(4), 0, block) == 0.0f);
+
+    // Setting the gain back keeps the note that sounds: the instrument and its grid were not built again.
+    rig.change({ Set { Ref::block(2), "gain", 0.0 } });
+    CHECK(peak(rig.play(4), 0, block) == Catch::Approx(open).margin(0.02));
+    rig.change({ Set { Ref::track(1), "instrument.level", -6.0 } });
+    CHECK(peak(rig.play(4), 0, block) == Catch::Approx(open / 2.0f).margin(0.02));
+}
+
+TEST_CASE("A bus's and the master's grids shape what reaches them", "[engine][grid]")
+{
+    Rig rig;
+    rig.change({ AddTrack { 0, TrackKind::instrument, -1, "Lead", "test-synth" }, AddBus { 0, -1, "Room" } });
+    rig.change({ SetOutput { Ref::track(1), Ref::bus(2) } });
+    rig.engine.note(1, 69, 1.0f, true);
+    const auto open = peak(rig.play(20), 0, 10 * block);
+    REQUIRE(open > 0.05f);
+
+    rig.change({ AddBlock { Ref::bus(2), { 0, "gain", { { "gain", -6.0 } } } } });
+    rig.change({ Connect { Ref::bus(2), { { 0, 0 }, { 3, 0 } } }, Connect { Ref::bus(2), { { 3, 0 }, { 0, 0 } } } });
+    CHECK(peak(rig.play(4), 0, block) == Catch::Approx(open / 2.0f).margin(0.02));
+
+    rig.change({ AddBlock { Ref::master(), { 0, "gain", { { "gain", -120.0 } } } } });
+    rig.change({ Connect { Ref::master(), { { 0, 0 }, { 4, 0 } } }, Connect { Ref::master(), { { 4, 0 }, { 0, 0 } } } });
+    CHECK(peak(rig.play(4), 0, block) == 0.0f);
+}
+
+TEST_CASE("A kit with fewer outputs plays its pads round them", "[engine][grid]")
+{
+    Rig rig;
+    rig.change({ AddTrack { 0, TrackKind::instrument, -1, "Drums", "test-kit" } });
+    rig.change({ Set { Ref::track(1), "instrument.outputs", 2.0 } });
+    // Only the second output (snare, and the clap round again) goes out.
+    rig.change({ AddBlock { Ref::track(1), { 0, "gain", {} } } });
+    rig.change({ Connect { Ref::track(1), { { 0, 1 }, { 2, 0 } } }, Connect { Ref::track(1), { { 2, 0 }, { 0, 0 } } } });
+    rig.engine.note(1, 36, 1.0f, true); // the kick, on the first output
+    CHECK(peak(rig.play(8), 0) == 0.0f);
+    rig.engine.note(1, 39, 1.0f, true); // the clap, the fourth pad, on the second output
+    CHECK(peak(rig.play(8), 0) > 0.01f);
 }
 
 TEST_CASE("A drum kit's pads come out of their own outputs", "[engine]")

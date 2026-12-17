@@ -105,7 +105,7 @@ public:
 
         g.setFont(juce::FontOptions { 15.0f });
         for (const auto* help : { "Space: play or stop.   Home: back to the start.   C: the click.   R: record.   Ctrl+Z, Ctrl+Y: undo, redo.   Ctrl+S: save.",
-                                  "F1: arm the synth.   F2: arm the audio track.   F3: hear the audio track's input.   B: bounce the synth to audio.",
+                                  "F1: arm the synth.   F2: arm the audio track.   F3: hear the audio track's input.   F4: an echo on the synth.   B: bounce the synth to audio.",
                                   "A to K: the synth, like a piano's keys from middle C.   1 to 4: the kit's kick, snare, hat and clap.",
                                   "A MIDI keyboard plays the synth once its input is turned on in the settings." })
             line(help, quiet, 22);
@@ -131,6 +131,8 @@ public:
             studio_.toggleArmed(studio_.audioTrack());
         else if (key == juce::KeyPress::F3Key)
             studio_.toggleMonitor(studio_.audioTrack());
+        else if (key == juce::KeyPress::F4Key)
+            studio_.toggleEcho(studio_.synthTrack());
         else if (character == 'C')
             studio_.toggleClick();
         else if (character == 'R')

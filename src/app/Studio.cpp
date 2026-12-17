@@ -150,6 +150,26 @@ void Studio::toggleMonitor(std::uint64_t track)
         history_.apply({ Set { Ref::track(track), "monitor", !found->monitor } }, person, "Monitor");
 }
 
+void Studio::toggleEcho(std::uint64_t track)
+{
+    const auto* found = project_.track(track);
+    if (found == nullptr)
+        return;
+    for (const auto& block : found->grid.blocks)
+        if (block.kind == "delay")
+        {
+            history_.apply({ RemoveBlock { block.id } }, person, "Take the echo off");
+            return say("The echo is off.");
+        }
+    // The block's id is chosen here so the cables in the same step can name it.
+    const auto id = project_.nextId;
+    const auto owner = Ref::track(track);
+    const auto outcome = history_.apply({ AddBlock { owner, { id, "delay", { { "time", 375.0 }, { "feedback", 0.35 }, { "mix", 0.3 } } } },
+                                          Connect { owner, { { 0, 0 }, { id, 0 } } }, Connect { owner, { { id, 0 }, { 0, 0 } } } },
+                                        person, "Put an echo on");
+    say(outcome.ok ? juce::String("An echo is on, through the track's grid.") : juce::String(outcome.error.message));
+}
+
 void Studio::undo()
 {
     const auto outcome = history_.undo();

@@ -1,6 +1,7 @@
 # The core: plain C++20, with no JUCE, so the code that makes sound can be tested and reused on its own. It does not
 # link cygnus_juce, so a JUCE header included here does not compile.
 add_library(cygnus_core STATIC
+    Catalog.cpp
     History.cpp
     Id.cpp
     Log.cpp

@@ -18,9 +18,10 @@ Step 1 of [the core proposal](../proposals/core.md), built on 2026-12-17. It mak
 |---|---|
 | `src/core/Id.h` | `Ref`: a kind and an id. Written as text, `"track:12"`, `"bus:3"`, `"master"`, `"project"`. One counter (`Project::nextId`) hands out ids for every kind; an id is never reused |
 | `src/core/Time.h` | `Ticks`, 960 a quarter note. `MeterMap` (changes at bars), `TempoMap` and `KeyMap` (changes at ticks), each a `Changes` list that always has a change at 0. `BarBeat`, counted from 0. The 18 scales of Junk Synth, saved by id (`"dorian"`) |
-| `src/core/Project.h` | `Project`: tracks (`instrument` or `audio`, each naming its instrument by id, such as `"test-synth"`) in track-list order, groups (organising only), busses in mixer order, the master, and the pool of `Recording`s. A track has `Region`s on its song lane and its recording settings (`input`, `inputChannels`, `armed`, `monitor`). `Strip` and `Send` are what tracks and busses share in the mixer |
+| `src/core/Catalog.h` | The catalog: every instrument and grid block there is, as data. Its settings (name, unit, range, standard, whether whole, whether it shapes the outputs) and its ports. `instrumentOutputs` gives an instrument's outputs for its settings |
+| `src/core/Project.h` | `Project`: tracks (`instrument` or `audio`, each naming its instrument by id, such as `"test-synth"`, with its `instrumentSettings`) in track-list order, groups (organising only), busses in mixer order, the master, and the pool of `Recording`s. A track has `Region`s on its song lane and its recording settings (`input`, `inputChannels`, `armed`, `monitor`). Tracks, busses and the master each have a `GridLayout`. `Strip` and `Send` are what tracks and busses share in the mixer |
 | `src/core/Audio.h` | `AudioData`, a recording's samples in memory, and `AudioLookup`, how the engine finds them |
-| `src/core/Operation.h` | The 27 operations, and `applyTo(project, operation)`: it applies one, or refuses it and changes nothing. It returns the operation as done (new ids filled in) and the operations that undo it. `propertyRules()` lists what `Set` can change |
+| `src/core/Operation.h` | The 31 operations, and `applyTo(project, operation)`: it applies one, or refuses it and changes nothing. It returns the operation as done (new ids filled in) and the operations that undo it. `propertyRules()` lists what `Set` can change |
 | `src/core/History.h` | The one way a project changes: `apply` (several operations, all or nothing), gestures that join one step, `undo`, `redo`, an agent's `beginTurn`/`endTurn`, `takeBack` of one author's latest step or turn, and listeners told every `Change` |
 | `src/core/Log.h` | The structured log: `log::info(area, event, fields)`, JSON lines, `MemorySink` for tests, `FileSink` that keeps its folder small |
 | `src/files/ProjectFiles.h` | Projects on disk, with JUCE's JSON: `save` and `open` a project folder (`project.json`, `journal.jsonl`, `audio/`), and the `Journal` that writes every change as it happens |
@@ -37,6 +38,25 @@ Step 1 of [the core proposal](../proposals/core.md), built on 2026-12-17. It mak
   trim, new notes), `move-region` (along the time line, or to a track of the same kind), `split-region` (the part after the
   cut becomes a new region; a reversed region's parts keep what each plays), `add-recording` and `remove-recording`
   (refused while a region plays it; the file stays on disk).
+
+## Grids and settings
+
+- **The catalog** (`src/core/Catalog.h`) is the one description of every instrument and block: the model checks edits
+  against it, agents read it as their schema, and a test holds the engine's implementations to it. A new instrument or
+  effect is an entry there and its sound in `src/engine`.
+- **A grid** (`GridLayout`) is blocks (`GridBlock`: a project id, a kind from the catalog, the settings set) and cables
+  (`GridCable`, from a `GridEnd` to another). Block 0 stands for the grid itself: as a cable's start, one of its input points
+  (`Project::gridPoints`: an instrument's outputs, or one stereo point on an audio track, a bus or the master); as its end,
+  the grid's one output. **A grid with no cables plays straight through**; once it has one, only cables carry sound.
+- **Operations:** `add-block` (on the grid of a track, a bus or the master; it also undoes `remove-block`), `remove-block`
+  (takes its cables too; undo puts both back), `connect` and `disconnect`. A cable must join ports that exist, carry the
+  same signal (audio or modulation), not be there already, and not make sound come back round (`would-loop`).
+- **Settings** are set one by one with `set`: `"<setting>"` on `block:N`, `"instrument.<setting>"` on a track. Each is
+  checked against the catalog's range and refused outside it. Only settings that were set are saved; the rest are at their
+  standard. A track keeps its instrument's settings when the instrument changes, and uses them again if it comes back.
+- **Outputs cannot vanish under a cable**: a change of instrument, or of a setting that shapes the outputs (the kit's
+  `outputs`), is refused with `in-use` while a cable takes sound from an output that would go.
+- **An unknown instrument id is allowed** and plays nothing, as before, so a project made by a later version still opens.
 
 Saving lives in `src/files`, not in the core as the proposal had it: the core uses no JUCE and has no JSON reader of its own.
 
@@ -56,8 +76,8 @@ Saving lives in `src/files`, not in the core as the proposal had it: the core us
   - from `src/files`: `bad-file`, `newer`, `not-found`, `could-not-write`, `bad-journal`, `bad-audio`.
 - **What is saved**: `project.json` says `"format": "cygnusx2-project"` and `"version": 1`. Ids and scales are saved as text.
   A change to what is saved raises the version, and the reader keeps reading every older one. A field added with a default
-  that means "as before", such as a track's `instrument`, `regions` or `armed`, or the project's `recordings`, needs no new
-  version: the reader takes it as optional. An audio region whose recording is missing from the pool is dropped on reading,
+  that means "as before", such as a track's `instrument`, `regions` or `armed`, the project's `recordings`, or a grid or
+  `instrumentSettings` (missing means empty), needs no new version: the reader takes it as optional. An audio region whose recording is missing from the pool is dropped on reading,
   rather than the project failing to open.
 - **The core uses no JUCE.** It does not link it, so an include fails. `src/files` may.
 - **Never call `History` or the log from the audio thread.**
@@ -77,7 +97,8 @@ Saving lives in `src/files`, not in the core as the proposal had it: the core us
 
 ## Not yet
 
-- Clips and scenes, the live view's side; instruments beyond the test ones; grids in the project.
+- Clips and scenes, the live view's side; instruments and effects beyond the test ones.
+- Settings that move with the song (automation), and modulation from outside the grid.
 - The app uses none of this yet: it installs no log sink, and opens no project. That comes with step 2.
 - `takeBack` keeps properties others set since, but refuses when a later change of structure stands in its way.
 - The journal writes one line a change, so a turned knob writes many. Buffering waits until telemetry shows it matters.

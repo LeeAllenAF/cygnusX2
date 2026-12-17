@@ -1,5 +1,7 @@
 #include "engine/Grid.h"
 
+#include "engine/Settings.h"
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -14,84 +16,57 @@ float gainOf(double decibels)
     return decibels <= -120.0 ? 0.0f : static_cast<float>(std::pow(10.0, decibels / 20.0));
 }
 
-std::optional<std::string> inRange(std::string_view setting, double value, double low, double high)
+std::vector<Port> portsOf(const std::vector<PortInfo>& infos)
 {
-    if (!std::isfinite(value) || value < low || value > high)
-        return std::string { setting } + " is from " + std::to_string(low) + " to " + std::to_string(high) + ".";
-    return std::nullopt;
+    std::vector<Port> ports;
+    for (const auto& info : infos)
+        ports.push_back({ info.name, info.signal == PortSignal::audio ? Signal::audio : Signal::modulation, info.channels });
+    return ports;
 }
 
-std::optional<std::string> unknownSetting(std::string_view kind, std::string_view setting)
-{
-    return std::string { kind } + " has no setting \"" + std::string { setting } + "\".";
-}
-
-// Gain, with a modulation input that moves it: the input at 1 doubles it, at -1 silences it.
-class GainBlock final : public Block
+// A block as the catalog describes it: its ports, and its settings as atomics the message thread may move while it plays.
+class CatalogBlock : public Block
 {
 public:
-    std::string_view kind() const override { return "gain"; }
+    explicit CatalogBlock(std::string_view kind) : info_(*blockCalled(kind)), settings_(info_), inputs_(portsOf(info_.inputs)), outputs_(portsOf(info_.outputs)) {}
+
+    std::string_view kind() const override { return info_.kind; }
     const std::vector<Port>& inputs() const override { return inputs_; }
     const std::vector<Port>& outputs() const override { return outputs_; }
+    std::optional<std::string> set(std::string_view setting, double value) override { return settings_.set(setting, value); }
 
-    std::optional<std::string> set(std::string_view setting, double value) override
-    {
-        if (setting != "gain")
-            return unknownSetting(kind(), setting);
-        if (auto problem = inRange(setting, value, -120.0, 24.0))
-            return problem;
-        gain_ = gainOf(value);
-        return std::nullopt;
-    }
+protected:
+    double setting(std::size_t index) const { return settings_[index]; }
+
+private:
+    const ModuleInfo& info_;
+    SettingValues settings_;
+    std::vector<Port> inputs_, outputs_;
+};
+
+// Gain, with a modulation input that moves it: the input at 1 doubles it, at -1 silences it.
+class GainBlock final : public CatalogBlock
+{
+public:
+    GainBlock() : CatalogBlock("gain") {}
 
     void prepare(double, int) override {}
 
     void process(std::span<const Channels> in, std::span<const Channels> out, int samples) override
     {
+        const auto gain = gainOf(setting(0));
         const auto* moving = in[1].data[0];
         for (int c = 0; c < 2; ++c)
             for (int i = 0; i < samples; ++i)
-                out[0].data[c][i] = in[0].data[c][i] * gain_ * std::max(0.0f, 1.0f + moving[i]);
+                out[0].data[c][i] = in[0].data[c][i] * gain * std::max(0.0f, 1.0f + moving[i]);
     }
-
-private:
-    std::vector<Port> inputs_ { { "in", Signal::audio, 2 }, { "gain", Signal::modulation, 1 } };
-    std::vector<Port> outputs_ { { "out", Signal::audio, 2 } };
-    float gain_ = 1.0f;
 };
 
 // A stereo echo: time, feedback and how much of the echo is heard.
-class DelayBlock final : public Block
+class DelayBlock final : public CatalogBlock
 {
 public:
-    std::string_view kind() const override { return "delay"; }
-    const std::vector<Port>& inputs() const override { return inputs_; }
-    const std::vector<Port>& outputs() const override { return outputs_; }
-
-    std::optional<std::string> set(std::string_view setting, double value) override
-    {
-        if (setting == "time")
-        {
-            if (auto problem = inRange(setting, value, 1.0, 2000.0))
-                return problem;
-            timeMs_ = value;
-        }
-        else if (setting == "feedback")
-        {
-            if (auto problem = inRange(setting, value, 0.0, 0.95))
-                return problem;
-            feedback_ = static_cast<float>(value);
-        }
-        else if (setting == "mix")
-        {
-            if (auto problem = inRange(setting, value, 0.0, 1.0))
-                return problem;
-            mix_ = static_cast<float>(value);
-        }
-        else
-            return unknownSetting(kind(), setting);
-        return std::nullopt;
-    }
+    DelayBlock() : CatalogBlock("delay") {}
 
     void prepare(double sampleRate, int) override
     {
@@ -104,7 +79,9 @@ public:
     void process(std::span<const Channels> in, std::span<const Channels> out, int samples) override
     {
         const auto length = lines_.samples();
-        const auto delay = std::clamp(static_cast<int>(timeMs_ * sampleRate_ / 1000.0), 1, length - 1);
+        const auto delay = std::clamp(static_cast<int>(setting(0) * sampleRate_ / 1000.0), 1, length - 1);
+        const auto feedback = static_cast<float>(setting(1));
+        const auto mix = static_cast<float>(setting(2));
         for (int i = 0; i < samples; ++i)
         {
             const auto read = (at_ - delay + length) % length;
@@ -112,48 +89,24 @@ public:
             {
                 const auto echo = lines_.channel(c)[read];
                 const auto dry = in[0].data[c][i];
-                lines_.channel(c)[at_] = dry + echo * feedback_;
-                out[0].data[c][i] = dry * (1.0f - mix_) + echo * mix_;
+                lines_.channel(c)[at_] = dry + echo * feedback;
+                out[0].data[c][i] = dry * (1.0f - mix) + echo * mix;
             }
             at_ = (at_ + 1) % length;
         }
     }
 
 private:
-    std::vector<Port> inputs_ { { "in", Signal::audio, 2 } };
-    std::vector<Port> outputs_ { { "out", Signal::audio, 2 } };
-    double sampleRate_ = 48000.0, timeMs_ = 250.0;
-    float feedback_ = 0.3f, mix_ = 0.3f;
+    double sampleRate_ = 48000.0;
     Buffer lines_;
     int at_ = 0;
 };
 
 // A sine that moves other blocks' settings.
-class LfoBlock final : public Block
+class LfoBlock final : public CatalogBlock
 {
 public:
-    std::string_view kind() const override { return "lfo"; }
-    const std::vector<Port>& inputs() const override { return inputs_; }
-    const std::vector<Port>& outputs() const override { return outputs_; }
-
-    std::optional<std::string> set(std::string_view setting, double value) override
-    {
-        if (setting == "rate")
-        {
-            if (auto problem = inRange(setting, value, 0.01, 40.0))
-                return problem;
-            rate_ = value;
-        }
-        else if (setting == "depth")
-        {
-            if (auto problem = inRange(setting, value, 0.0, 1.0))
-                return problem;
-            depth_ = static_cast<float>(value);
-        }
-        else
-            return unknownSetting(kind(), setting);
-        return std::nullopt;
-    }
+    LfoBlock() : CatalogBlock("lfo") {}
 
     void prepare(double sampleRate, int) override
     {
@@ -163,20 +116,18 @@ public:
 
     void process(std::span<const Channels>, std::span<const Channels> out, int samples) override
     {
-        const auto step = rate_ / sampleRate_;
+        const auto step = setting(0) / sampleRate_;
+        const auto depth = static_cast<float>(setting(1));
         for (int i = 0; i < samples; ++i)
         {
-            out[0].data[0][i] = depth_ * static_cast<float>(std::sin(2.0 * std::numbers::pi * phase_));
+            out[0].data[0][i] = depth * static_cast<float>(std::sin(2.0 * std::numbers::pi * phase_));
             phase_ += step;
             phase_ -= std::floor(phase_);
         }
     }
 
 private:
-    std::vector<Port> inputs_;
-    std::vector<Port> outputs_ { { "out", Signal::modulation, 1 } };
-    double sampleRate_ = 48000.0, rate_ = 2.0, phase_ = 0.0;
-    float depth_ = 0.5f;
+    double sampleRate_ = 48000.0, phase_ = 0.0;
 };
 
 } // namespace
@@ -194,7 +145,10 @@ std::unique_ptr<Block> makeBlock(std::string_view kind)
 
 std::vector<std::string_view> blockKinds()
 {
-    return { "gain", "delay", "lfo" };
+    std::vector<std::string_view> kinds;
+    for (const auto& module : blockCatalog())
+        kinds.push_back(module.kind);
+    return kinds;
 }
 
 GridSpec GridSpec::through(int points)
@@ -211,7 +165,7 @@ std::variant<std::unique_ptr<Grid>, std::string> Grid::build(const GridSpec& spe
     grid->points_ = std::move(points);
 
     // The blocks, made and set.
-    std::map<std::uint32_t, std::size_t> place;
+    std::map<std::uint64_t, std::size_t> place;
     std::vector<Node> made;
     for (const auto& blockSpec : spec.blocks)
     {
@@ -226,6 +180,7 @@ std::variant<std::unique_ptr<Grid>, std::string> Grid::build(const GridSpec& spe
         block->prepare(sampleRate, maxBlock);
         place[blockSpec.id] = made.size();
         Node node;
+        node.id = blockSpec.id;
         node.feeds.resize(block->inputs().size());
         node.block = std::move(block);
         made.push_back(std::move(node));
@@ -350,6 +305,14 @@ void Grid::addInto(Channels from, float* const* to, int toCount, int samples)
         for (int i = 0; i < samples; ++i)
             to[c][i] += source[i];
     }
+}
+
+std::optional<std::string> Grid::set(std::uint64_t block, std::string_view setting, double value)
+{
+    for (auto& node : nodes_)
+        if (node.id == block)
+            return node.block->set(setting, value);
+    return "There is no block " + std::to_string(block) + " on this grid.";
 }
 
 void Grid::process(std::span<const Channels> points, Channels out, int samples)

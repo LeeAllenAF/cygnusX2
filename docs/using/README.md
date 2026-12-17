@@ -42,6 +42,7 @@ one window that shows what the engine is doing, and two test tracks to play.
 | F1 | Arm the synth to record what you play |
 | F2 | Arm the audio track to record the interface's inputs 1 and 2 |
 | F3 | Hear the audio track's input through it while it is armed |
+| F4 | An echo on the synth, or off again: a delay on the synth track's grid |
 | B | Bounce the synth to a new audio track |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+S | Save now |

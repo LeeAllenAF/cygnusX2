@@ -40,6 +40,8 @@ public:
     void toggleRecording();
     void toggleArmed(std::uint64_t track);
     void toggleMonitor(std::uint64_t track);
+    // Puts an echo on a track's grid, or takes it off: the first grid to hear, until the window can edit grids.
+    void toggleEcho(std::uint64_t track);
     void bounce(std::uint64_t track);
     void undo();
     void redo();

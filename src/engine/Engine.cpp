@@ -15,32 +15,41 @@
 
 namespace cygnus::engine {
 
-// A track's instrument and grid, and what its fader last was: what outlasts a plan.
+// A track's instrument, and what its fader last was: what outlasts a plan. Its grid is apart, so a change to the grid does not
+// cut the notes its instrument plays.
 struct TrackState
 {
     TrackKind kind = TrackKind::instrument;
     std::string instrumentId;
+    std::string outputs; // the instrument's outputs as it was made: a kit set to fewer is made again
     double sampleRate = 0.0;
     int maxBlock = 0;
     std::unique_ptr<Instrument> instrument;
     Buffer source;                // what feeds the grid: the instrument's outputs, or an audio track's regions and input
     std::vector<Channels> points; // the grid's input points, into source
-    std::unique_ptr<Grid> grid;
     Buffer stereo;
     float lastLeft = 0.0f, lastRight = 0.0f;
     std::array<bool, 128> sounding {}; // notes the track's regions started and have not ended
 };
 
-// A bus or the master: a stereo input, its grid, and what its fader last was.
+// A bus or the master: a stereo input, and what its fader last was.
 struct MixState
 {
     double sampleRate = 0.0;
     int maxBlock = 0;
     Buffer input;
     std::vector<Channels> points;
-    std::unique_ptr<Grid> grid;
     Buffer stereo;
     float lastLeft = 0.0f, lastRight = 0.0f;
+};
+
+// A grid as built, and what it was built for: its settings move on it while it plays; anything else builds it again.
+struct GridState
+{
+    std::string structure;
+    double sampleRate = 0.0;
+    int maxBlock = 0;
+    std::unique_ptr<Grid> grid;
 };
 
 // Where a strip's sound goes: a bus, by its place in the plan, or the master (-1).
@@ -74,6 +83,7 @@ struct TrackPlan
 {
     std::uint64_t id = 0;
     std::shared_ptr<TrackState> state;
+    std::shared_ptr<GridState> grid;
     float left = 1.0f, right = 1.0f;
     bool audible = true;
     int output = -1;
@@ -90,6 +100,7 @@ struct BusPlan
 {
     std::uint64_t id = 0;
     std::shared_ptr<MixState> state;
+    std::shared_ptr<GridState> grid;
     float left = 1.0f, right = 1.0f;
     bool audible = true;
     int output = -1;
@@ -105,6 +116,7 @@ struct Plan
     std::vector<TrackPlan> tracks;
     std::vector<BusPlan> busses;
     std::shared_ptr<MixState> master;
+    std::shared_ptr<GridState> masterGrid;
     float masterGain = 1.0f;
     TempoMap tempos;
     MeterMap meters;
@@ -131,36 +143,103 @@ double secondsAt(const TempoMap& tempos, double ticks)
     return tempos.secondsAt(whole) + (ticks - static_cast<double>(whole)) / static_cast<double>(ticksPerQuarter) * 60.0 / tempos.at(whole);
 }
 
-std::shared_ptr<TrackState> makeTrackState(TrackKind kind, const std::string& instrumentId, double sampleRate, int maxBlock)
+std::vector<Port> portsOf(const std::vector<PortInfo>& infos)
+{
+    std::vector<Port> ports;
+    for (const auto& info : infos)
+        ports.push_back({ info.name, info.signal == PortSignal::audio ? Signal::audio : Signal::modulation, info.channels });
+    return ports;
+}
+
+// A track's grid's input points, as the catalog says: its instrument's outputs, or one stereo point on an audio track.
+std::vector<Port> pointsOf(const Track& track)
+{
+    if (track.kind == TrackKind::audio)
+        return { { "in", Signal::audio, 2 } };
+    const auto* module = instrumentCalled(track.instrument);
+    return module == nullptr ? std::vector<Port> {} : portsOf(instrumentOutputs(*module, track.instrumentSettings));
+}
+
+std::string pointsKey(const std::vector<Port>& points)
+{
+    std::string key;
+    for (const auto& point : points)
+        key += point.name + ":" + std::to_string(point.channels) + (point.signal == Signal::audio ? "a;" : "m;");
+    return key;
+}
+
+// What makes one built grid differ from another. Settings are not in it: they move on a grid while it plays.
+std::string structureOf(const GridLayout& layout, const std::vector<Port>& points)
+{
+    auto key = pointsKey(points);
+    if (layout.cables.empty())
+        return key + "|through";
+    key += "|";
+    for (const auto& block : layout.blocks)
+        key += std::to_string(block.id) + "=" + block.kind + ";";
+    key += "|";
+    for (const auto& cable : layout.cables)
+        key += std::to_string(cable.from.block) + "." + std::to_string(cable.from.port) + ">" + std::to_string(cable.to.block) + "." + std::to_string(cable.to.port) + ";";
+    return key;
+}
+
+// Builds a grid as the project has it. With no cables every point goes straight through. A grid the project allowed but
+// the engine cannot build (it should not happen) plays straight through, and says why.
+std::unique_ptr<Grid> buildGrid(const GridLayout& layout, std::vector<Port> points, double sampleRate, int maxBlock, std::string& problem)
+{
+    const auto count = static_cast<int>(points.size());
+    GridSpec spec = GridSpec::through(count);
+    if (!layout.cables.empty())
+    {
+        spec = {};
+        for (const auto& block : layout.blocks)
+            spec.blocks.push_back({ block.id, block.kind, { block.settings.begin(), block.settings.end() } });
+        for (const auto& cable : layout.cables)
+            spec.cables.push_back({ { cable.from.block, cable.from.port }, { cable.to.block, cable.to.port } });
+    }
+    auto built = Grid::build(spec, points, sampleRate, maxBlock);
+    if (auto* grid = std::get_if<std::unique_ptr<Grid>>(&built))
+        return std::move(*grid);
+    problem = std::get<std::string>(built);
+    return std::get<std::unique_ptr<Grid>>(Grid::build(GridSpec::through(count), std::move(points), sampleRate, maxBlock));
+}
+
+// Moves the settings of a grid that is already playing to what the project says.
+void settle(Grid& grid, const GridLayout& layout)
+{
+    if (layout.cables.empty())
+        return;
+    for (const auto& block : layout.blocks)
+        if (const auto* module = blockCalled(block.kind))
+            for (const auto& setting : module->settings)
+                grid.set(block.id, setting.name, valueOf(*module, block.settings, setting.name));
+}
+
+std::shared_ptr<TrackState> makeTrackState(const Track& track, double sampleRate, int maxBlock, std::string outputs)
 {
     auto state = std::make_shared<TrackState>();
-    state->kind = kind;
-    state->instrumentId = instrumentId;
+    state->kind = track.kind;
+    state->instrumentId = track.instrument;
+    state->outputs = std::move(outputs);
     state->sampleRate = sampleRate;
     state->maxBlock = maxBlock;
-
-    std::vector<Port> points;
-    if (kind == TrackKind::audio)
+    if (track.kind == TrackKind::audio)
     {
         // An audio track's grid has one stereo point: its regions and, while monitoring, its input.
         state->source = Buffer { 2, maxBlock };
         state->points.push_back({ state->source.data(), 2 });
-        points.push_back({ "in", Signal::audio, 2 });
     }
-    else if ((state->instrument = makeInstrument(instrumentId)))
+    else if ((state->instrument = makeInstrument(track.instrument, track.instrumentSettings)))
     {
         state->instrument->prepare(sampleRate, maxBlock);
         state->source = Buffer { state->instrument->channelCount(), maxBlock };
         int at = 0;
         for (const auto& output : state->instrument->outputs())
         {
-            points.push_back({ output.name, Signal::audio, output.channels });
             state->points.push_back({ state->source.data() + at, output.channels });
             at += output.channels;
         }
     }
-    const auto count = static_cast<int>(points.size());
-    state->grid = std::get<std::unique_ptr<Grid>>(Grid::build(GridSpec::through(count), std::move(points), sampleRate, maxBlock));
     state->stereo = Buffer { 2, maxBlock };
     return state;
 }
@@ -172,7 +251,6 @@ std::shared_ptr<MixState> makeMixState(double sampleRate, int maxBlock)
     state->maxBlock = maxBlock;
     state->input = Buffer { 2, maxBlock };
     state->points.push_back({ state->input.data(), 2 });
-    state->grid = std::get<std::unique_ptr<Grid>>(Grid::build(GridSpec::through(1), { { "in", Signal::audio, 2 } }, sampleRate, maxBlock));
     state->stereo = Buffer { 2, maxBlock };
     return state;
 }
@@ -357,16 +435,43 @@ std::vector<std::string> Engine::update(const Project& project, const AudioLooku
     // Busses, each before those it feeds, keeping the states of those that stay.
     std::map<std::uint64_t, int> busPlace;
     std::map<std::uint64_t, std::shared_ptr<MixState>> busses;
+    // A grid is kept while its structure stays, and only its settings move; otherwise it is built again.
+    const auto gridState = [&](std::shared_ptr<GridState> kept, const GridLayout& layout, std::vector<Port> points, Ref owner) {
+        auto structure = structureOf(layout, points);
+        if (kept && kept->sampleRate == sampleRate && kept->maxBlock == maxBlock && kept->structure == structure)
+        {
+            settle(*kept->grid, layout);
+            return kept;
+        }
+        auto made = std::make_shared<GridState>();
+        made->structure = std::move(structure);
+        made->sampleRate = sampleRate;
+        made->maxBlock = maxBlock;
+        std::string problem;
+        made->grid = buildGrid(layout, std::move(points), sampleRate, maxBlock, problem);
+        if (!problem.empty())
+        {
+            problems.push_back("The grid of " + toText(owner) + " plays straight through: " + problem);
+            if (!offline_)
+                log::warn("engine", "grid_refused", { { "owner", toText(owner) }, { "reason", problem } });
+        }
+        return made;
+    };
+    const std::vector<Port> stereoIn { { "in", Signal::audio, 2 } };
+    std::map<std::uint64_t, std::shared_ptr<GridState>> trackGrids, busGrids;
     for (const auto* bus : busOrder(project))
     {
         auto state = busses_.contains(bus->id) ? busses_[bus->id] : nullptr;
         if (!state || state->sampleRate != sampleRate || state->maxBlock != maxBlock)
             state = makeMixState(sampleRate, maxBlock);
         busses[bus->id] = state;
+        auto grid = gridState(busGrids_.contains(bus->id) ? busGrids_[bus->id] : nullptr, bus->grid, stereoIn, Ref::bus(bus->id));
+        busGrids[bus->id] = grid;
         busPlace[bus->id] = static_cast<int>(plan->busses.size());
         BusPlan placed;
         placed.id = bus->id;
         placed.state = state;
+        placed.grid = grid;
         std::tie(placed.left, placed.right) = balanced(bus->strip.levelDb, bus->strip.pan);
         placed.audible = !bus->strip.mute;
         plan->busses.push_back(std::move(placed));
@@ -385,20 +490,31 @@ std::vector<std::string> Engine::update(const Project& project, const AudioLooku
     std::map<std::uint64_t, std::shared_ptr<TrackState>> tracks;
     for (const auto& track : project.tracks)
     {
+        // Kept while its instrument and its outputs stay; its settings alone move on the playing instrument.
         auto state = tracks_.contains(track.id) ? tracks_[track.id] : nullptr;
-        if (!state || state->kind != track.kind || state->instrumentId != track.instrument || state->sampleRate != sampleRate || state->maxBlock != maxBlock)
+        auto points = pointsOf(track);
+        auto outputs = pointsKey(points);
+        if (!state || state->kind != track.kind || state->instrumentId != track.instrument || state->outputs != outputs
+            || state->sampleRate != sampleRate || state->maxBlock != maxBlock)
         {
-            state = makeTrackState(track.kind, track.instrument, sampleRate, maxBlock);
+            state = makeTrackState(track, sampleRate, maxBlock, std::move(outputs));
             if (track.kind == TrackKind::instrument && !track.instrument.empty() && !state->instrument)
             {
                 problems.push_back(toText(Ref::track(track.id)) + " asks for the instrument \"" + track.instrument + "\", which does not exist.");
                 log::warn("engine", "unknown_instrument", { { "track", toText(Ref::track(track.id)) }, { "instrument", track.instrument } });
             }
         }
+        else if (const auto* module = instrumentCalled(track.instrument); module != nullptr && state->instrument)
+            for (const auto& setting : module->settings)
+                if (!setting.shapesOutputs)
+                    state->instrument->set(setting.name, valueOf(*module, track.instrumentSettings, setting.name));
+        auto grid = gridState(trackGrids_.contains(track.id) ? trackGrids_[track.id] : nullptr, track.grid, std::move(points), Ref::track(track.id));
+        trackGrids[track.id] = grid;
         tracks[track.id] = state;
         TrackPlan placed;
         placed.id = track.id;
         placed.state = state;
+        placed.grid = grid;
         std::tie(placed.left, placed.right) = balanced(track.strip.levelDb, track.strip.pan);
         placed.audible = !track.strip.mute && (!anySolo || track.strip.solo);
         routeOf(track.strip, placed.output, placed.sends);
@@ -426,12 +542,16 @@ std::vector<std::string> Engine::update(const Project& project, const AudioLooku
 
     if (!master_ || master_->sampleRate != sampleRate || master_->maxBlock != maxBlock)
         master_ = makeMixState(sampleRate, maxBlock);
+    masterGrid_ = gridState(masterGrid_, project.master.grid, stereoIn, Ref::master());
     plan->master = master_;
+    plan->masterGrid = masterGrid_;
     plan->masterGain = gainOf(project.master.levelDb);
 
     // States of what has gone are dropped here; the plan that still plays them holds them until it is let go of.
     tracks_ = std::move(tracks);
     busses_ = std::move(busses);
+    trackGrids_ = std::move(trackGrids);
+    busGrids_ = std::move(busGrids);
     // A plan the audio thread has not taken yet is still the message thread's, and can go.
     delete next_.exchange(plan.release(), std::memory_order_acq_rel);
     if (!offline_)
@@ -707,18 +827,18 @@ void Engine::render(const float* const* inputs, int inputChannels, float* const*
                 }
         }
         track.noteCount = 0;
-        state.grid->process(state.points, { state.stereo.data(), 2 }, samples);
+        track.grid->grid->process(state.points, { state.stereo.data(), 2 }, samples);
         strip(state.stereo, state.lastLeft, state.lastRight, track.left, track.right, track.audible, track.output, track.sends);
     }
     for (auto& bus : plan.busses)
     {
         auto& state = *bus.state;
-        state.grid->process(state.points, { state.stereo.data(), 2 }, samples);
+        bus.grid->grid->process(state.points, { state.stereo.data(), 2 }, samples);
         strip(state.stereo, state.lastLeft, state.lastRight, bus.left, bus.right, bus.audible, bus.output, bus.sends);
     }
 
     auto& master = *plan.master;
-    master.grid->process(master.points, { master.stereo.data(), 2 }, samples);
+    plan.masterGrid->grid->process(master.points, { master.stereo.data(), 2 }, samples);
     for (int i = 0; i < samples; ++i)
     {
         const auto moved = static_cast<float>(i + 1) / static_cast<float>(samples);

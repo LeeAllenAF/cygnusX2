@@ -219,6 +219,86 @@ Strip readStrip(const juce::var& object)
     return strip;
 }
 
+juce::var settingsJson(const Settings& settings)
+{
+    Object object;
+    for (const auto& [name, value] : settings)
+        object.set(name.c_str(), value);
+    return object;
+}
+
+Settings readSettings(const juce::var& object, const char* key)
+{
+    Settings settings;
+    const auto& found = object[key];
+    if (found.isVoid())
+        return settings;
+    const auto* properties = found.getDynamicObject();
+    if (properties == nullptr)
+        bad(std::string { "\"" } + key + "\" should be an object of settings.");
+    for (const auto& property : properties->getProperties())
+    {
+        if (!(property.value.isInt() || property.value.isInt64() || property.value.isDouble()))
+            bad("A setting's value should be a number.");
+        settings[property.name.toString().toStdString()] = static_cast<double>(property.value);
+    }
+    return settings;
+}
+
+juce::var endJson(const GridEnd& end)
+{
+    return Object().set("block", idOrNull(Kind::block, end.block)).set("port", end.port);
+}
+
+GridEnd readEnd(const juce::var& object)
+{
+    return { readIdOrNone(object, "block", Kind::block), static_cast<int>(readWhole(object, "port")) };
+}
+
+juce::var cableJson(const GridCable& cable)
+{
+    return Object().set("from", endJson(cable.from)).set("to", endJson(cable.to));
+}
+
+GridCable readCable(const juce::var& object)
+{
+    return { readEnd(need(object, "from")), readEnd(need(object, "to")) };
+}
+
+juce::var blockJson(const GridBlock& block)
+{
+    return Object().set("id", idOrNull(Kind::block, block.id)).set("kind", text(block.kind)).set("settings", settingsJson(block.settings));
+}
+
+GridBlock readBlock(const juce::var& object)
+{
+    return { readId(object, "id", Kind::block), readText(object, "kind"), readSettings(object, "settings") };
+}
+
+juce::var gridJson(const GridLayout& layout)
+{
+    juce::Array<juce::var> blocks, cables;
+    for (const auto& block : layout.blocks)
+        blocks.add(blockJson(block));
+    for (const auto& cable : layout.cables)
+        cables.add(cableJson(cable));
+    return Object().set("blocks", blocks).set("cables", cables);
+}
+
+// Added after version 1 was first written: a grid that is missing is an empty one, which plays straight through.
+GridLayout readGrid(const juce::var& object)
+{
+    GridLayout layout;
+    const auto& found = object["grid"];
+    if (found.isVoid())
+        return layout;
+    for (const auto& block : readList(found, "blocks"))
+        layout.blocks.push_back(readBlock(block));
+    for (const auto& cable : readList(found, "cables"))
+        layout.cables.push_back(readCable(cable));
+    return layout;
+}
+
 juce::var recordingJson(const Recording& recording)
 {
     return Object()
@@ -296,6 +376,8 @@ juce::var trackJson(const Track& track)
         .set("kind", text(nameOf(track.kind)))
         .set("name", text(track.name))
         .set("instrument", text(track.instrument))
+        .set("instrumentSettings", settingsJson(track.instrumentSettings))
+        .set("grid", gridJson(track.grid))
         .set("colour", whole(track.colour))
         .set("group", idOrNull(Kind::group, track.group))
         .set("strip", stripJson(track.strip))
@@ -318,6 +400,8 @@ Track readTrack(const juce::var& object)
     track.kind = readTrackKind(object);
     track.name = readText(object, "name");
     track.instrument = readTextOr(object, "instrument", {}); // added after version 1 was first written: missing means none
+    track.instrumentSettings = readSettings(object, "instrumentSettings");
+    track.grid = readGrid(object);
     track.colour = static_cast<std::uint32_t>(readWhole(object, "colour") & 0xFFFFFF);
     track.group = readIdOrNone(object, "group", Kind::group);
     track.strip = readStrip(need(object, "strip"));
@@ -359,7 +443,8 @@ juce::var busJson(const Bus& bus)
         .set("id", refText(Ref::bus(bus.id)))
         .set("name", text(bus.name))
         .set("colour", whole(bus.colour))
-        .set("strip", stripJson(bus.strip));
+        .set("strip", stripJson(bus.strip))
+        .set("grid", gridJson(bus.grid));
 }
 
 Bus readBus(const juce::var& object)
@@ -369,6 +454,7 @@ Bus readBus(const juce::var& object)
     bus.name = readText(object, "name");
     bus.colour = static_cast<std::uint32_t>(readWhole(object, "colour") & 0xFFFFFF);
     bus.strip = readStrip(need(object, "strip"));
+    bus.grid = readGrid(object);
     return bus;
 }
 
@@ -377,12 +463,20 @@ Bus readBus(const juce::var& object)
 void checkProject(Project& project)
 {
     std::vector<std::uint64_t> ids;
+    const auto blocksOf = [&](const GridLayout& layout) {
+        for (const auto& block : layout.blocks)
+            ids.push_back(block.id);
+    };
     for (const auto& track : project.tracks)
     {
         ids.push_back(track.id);
         for (const auto& region : track.regions)
             ids.push_back(region.id);
+        blocksOf(track.grid);
     }
+    for (const auto& bus : project.busses)
+        blocksOf(bus.grid);
+    blocksOf(project.master.grid);
     for (const auto& recording : project.recordings)
         ids.push_back(recording.id);
     for (const auto& group : project.groups)
@@ -468,6 +562,7 @@ Project readProject(const juce::var& json)
         for (const auto& recording : readList(json, "recordings"))
             project.recordings.push_back(readRecording(recording));
     project.master.levelDb = readNumber(need(json, "master"), "level");
+    project.master.grid = readGrid(need(json, "master"));
 
     checkProject(project);
     return project;
@@ -534,6 +629,10 @@ struct OperationWriter
     {
         return named(op).set("id", refText(Ref::region(op.id))).set("at", whole(op.at)).set("newId", idOrNull(Kind::region, op.newId));
     }
+    juce::var operator()(const AddBlock& op) const { return named(op).set("owner", refText(op.owner)).set("block", blockJson(op.block)); }
+    juce::var operator()(const RemoveBlock& op) const { return named(op).set("id", refText(Ref::block(op.id))); }
+    juce::var operator()(const Connect& op) const { return named(op).set("owner", refText(op.owner)).set("cable", cableJson(op.cable)); }
+    juce::var operator()(const Disconnect& op) const { return named(op).set("owner", refText(op.owner)).set("cable", cableJson(op.cable)); }
 
     template <typename Op>
     static Object named(const Op& op)
@@ -604,6 +703,18 @@ Operation readOperation(const juce::var& json)
         return MoveRegion { readId(json, "id", Kind::region), readWhole(json, "start"), readIdOrNone(json, "track", Kind::track) };
     if (name == "split-region")
         return SplitRegion { readId(json, "id", Kind::region), readWhole(json, "at"), readIdOrNone(json, "newId", Kind::region) };
+    if (name == "add-block")
+    {
+        // A new block may come without an id.
+        const auto& block = need(json, "block");
+        return AddBlock { readRef(json, "owner"), { readIdOrNone(block, "id", Kind::block), readText(block, "kind"), readSettings(block, "settings") } };
+    }
+    if (name == "remove-block")
+        return RemoveBlock { readId(json, "id", Kind::block) };
+    if (name == "connect")
+        return Connect { readRef(json, "owner"), readCable(need(json, "cable")) };
+    if (name == "disconnect")
+        return Disconnect { readRef(json, "owner"), readCable(need(json, "cable")) };
     bad("\"" + name + "\" is not an operation.");
 }
 
@@ -644,7 +755,7 @@ juce::var toJson(const Project& project)
                 recordings.add(recordingJson(recording));
             return recordings;
         }())
-        .set("master", Object().set("level", project.master.levelDb));
+        .set("master", Object().set("level", project.master.levelDb).set("grid", gridJson(project.master.grid)));
 }
 
 std::variant<Project, Error> projectFromJson(const juce::var& json)

@@ -10,11 +10,12 @@ namespace cygnus {
 
 namespace {
 
-constexpr std::array<std::string_view, 27> operationNames {
+constexpr std::array<std::string_view, 31> operationNames {
     "add-track",     "remove-track",     "restore-track", "move-track",    "add-group",      "remove-group", "restore-group",
     "add-bus",       "remove-bus",       "restore-bus",   "set",           "set-output",     "set-send",     "remove-send",
     "set-meter",     "remove-meter",     "set-tempo",     "remove-tempo",  "set-key",        "remove-key",   "add-recording",
     "remove-recording", "add-region",    "remove-region", "replace-region", "move-region",   "split-region",
+    "add-block",     "remove-block",     "connect",       "disconnect",
 };
 static_assert(operationNames.size() == std::variant_size_v<Operation>, "every operation has a name");
 
@@ -89,7 +90,97 @@ std::optional<Error> checkLevel(double levelDb)
 bool takenId(const Project& project, std::uint64_t id)
 {
     return project.track(id) != nullptr || project.group(id) != nullptr || project.bus(id) != nullptr || project.recording(id) != nullptr
-           || project.region(id).has_value();
+           || project.region(id).has_value() || project.block(id).has_value();
+}
+
+std::optional<Error> checkSettings(const ModuleInfo& module, const Settings& settings)
+{
+    for (const auto& [name, value] : settings)
+    {
+        const auto* setting = settingOf(module, name);
+        if (setting == nullptr)
+            return error("unknown-property", std::string { module.name } + " has no setting \"" + name + "\". The catalog lists them.");
+        if (auto problem = problemWith(*setting, value); !problem.empty())
+            return error("out-of-range", problem);
+    }
+    return std::nullopt;
+}
+
+// Whether sound on a grid goes from one block to another, through its cables.
+bool flowsTo(const GridLayout& layout, std::uint64_t from, std::uint64_t to)
+{
+    std::vector<std::uint64_t> waiting { from }, seen;
+    while (!waiting.empty())
+    {
+        const auto at = waiting.back();
+        waiting.pop_back();
+        if (at == to)
+            return true;
+        if (std::find(seen.begin(), seen.end(), at) != seen.end())
+            continue;
+        seen.push_back(at);
+        for (const auto& cable : layout.cables)
+            if (cable.from.block == at && cable.to.block != 0)
+                waiting.push_back(cable.to.block);
+    }
+    return false;
+}
+
+// Whether a grid's cables take sound from an input point at or past `count`.
+bool usesPointsFrom(const GridLayout& layout, std::size_t count)
+{
+    return std::any_of(layout.cables.begin(), layout.cables.end(),
+                       [&](const GridCable& cable) { return cable.from.block == 0 && static_cast<std::size_t>(cable.from.port) >= count; });
+}
+
+std::optional<Error> checkCable(const Project& project, Ref owner, const GridLayout& layout, const GridCable& cable)
+{
+    std::string problem;
+    const auto portOf = [&](const GridEnd& end, bool start) -> std::optional<PortInfo> {
+        if (end.block == 0)
+        {
+            if (!start)
+            {
+                if (end.port != 0)
+                    problem = "A grid has one output, port 0.";
+                return end.port == 0 ? std::optional { PortInfo { "out", PortSignal::audio, 2 } } : std::nullopt;
+            }
+            const auto points = project.gridPoints(owner);
+            if (end.port < 0 || static_cast<std::size_t>(end.port) >= points.size())
+            {
+                problem = "The grid has " + std::to_string(points.size()) + " input points, from 0.";
+                return std::nullopt;
+            }
+            return points[static_cast<std::size_t>(end.port)];
+        }
+        const auto found = std::find_if(layout.blocks.begin(), layout.blocks.end(), [&](const GridBlock& block) { return block.id == end.block; });
+        const auto* module = found == layout.blocks.end() ? nullptr : blockCalled(found->kind);
+        if (module == nullptr)
+        {
+            problem = "There is no " + toText(Ref::block(end.block)) + " on this grid.";
+            return std::nullopt;
+        }
+        const auto& ports = start ? module->outputs : module->inputs;
+        if (end.port < 0 || static_cast<std::size_t>(end.port) >= ports.size())
+        {
+            problem = toText(Ref::block(end.block)) + " has " + std::to_string(ports.size()) + (start ? " outputs" : " inputs") + ", from 0.";
+            return std::nullopt;
+        }
+        return ports[static_cast<std::size_t>(end.port)];
+    };
+    const auto from = portOf(cable.from, true);
+    if (!from)
+        return error("not-found", problem);
+    const auto to = portOf(cable.to, false);
+    if (!to)
+        return error("not-found", problem);
+    if (from->signal != to->signal)
+        return error("bad-value", "A cable joins audio to audio, or modulation to modulation.");
+    if (std::find(layout.cables.begin(), layout.cables.end(), cable) != layout.cables.end())
+        return error("exists", "These two ports are joined already.");
+    if (cable.from.block != 0 && cable.to.block != 0 && flowsTo(layout, cable.to.block, cable.from.block))
+        return error("would-loop", "Sound on the grid would come back round to where it left.");
+    return std::nullopt;
 }
 
 // A region fits its track: a stretch inside a recording on an audio track, notes inside it on an instrument track.
@@ -273,6 +364,21 @@ std::optional<Error> setProperty(Project& project, Ref target, const std::string
             return name == "level" ? level(project.master.levelDb) : unknown();
         case Kind::recording:
             return name == "name" ? text(project.recording(target.id)->name) : unknown();
+        case Kind::block:
+        {
+            auto& block = project.block(target.id)->block();
+            const auto* module = blockCalled(block.kind);
+            const auto* info = module == nullptr ? nullptr : settingOf(*module, name);
+            if (info == nullptr)
+                return unknown();
+            const auto given = asNumber(value);
+            if (!given)
+                return wrongType("a number");
+            if (auto problem = problemWith(*info, *given); !problem.empty())
+                return error("out-of-range", problem);
+            block.settings[name] = *given;
+            return std::nullopt;
+        }
         case Kind::region:
         {
             const auto place = *project.region(target.id);
@@ -332,7 +438,35 @@ std::optional<Error> setProperty(Project& project, Ref target, const std::string
                     return wrongType("an instrument's id, or \"\" for none");
                 if (auto problem = checkInstrument(*given))
                     return problem;
+                const auto* module = instrumentCalled(*given);
+                const auto outputs = module == nullptr ? 0 : instrumentOutputs(*module, track.instrumentSettings).size();
+                if (track.kind == TrackKind::instrument && usesPointsFrom(track.grid, outputs))
+                    return error("in-use", "A cable on the track's grid takes sound from an output the new instrument does not have.");
                 track.instrument = *given;
+                return std::nullopt;
+            }
+            if (name.starts_with("instrument."))
+            {
+                const auto setting = name.substr(11);
+                const auto* module = instrumentCalled(track.instrument);
+                if (module == nullptr)
+                    return error("not-found", toText(target) + " has no instrument in the catalog, so no setting \"" + setting + "\".");
+                const auto* info = settingOf(*module, setting);
+                if (info == nullptr)
+                    return unknown();
+                const auto given = asNumber(value);
+                if (!given)
+                    return wrongType("a number");
+                if (auto problem = problemWith(*info, *given); !problem.empty())
+                    return error("out-of-range", problem);
+                if (info->shapesOutputs)
+                {
+                    auto next = track.instrumentSettings;
+                    next[setting] = *given;
+                    if (usesPointsFrom(track.grid, instrumentOutputs(*module, next).size()))
+                        return error("in-use", "A cable on the track's grid takes sound from an output that would go.");
+                }
+                track.instrumentSettings[setting] = *given;
                 return std::nullopt;
             }
             return strip(track.strip);
@@ -850,6 +984,66 @@ struct Applier
         project.nextId = std::max(project.nextId, *newId + 1);
         return applied(SplitRegion { op.id, op.at, *newId }, { RemoveRegion { *newId }, ReplaceRegion { original } });
     }
+
+    Applied operator()(const AddBlock& op) const
+    {
+        auto* layout = project.grid(op.owner);
+        if (layout == nullptr)
+            return refused("not-found", "A block goes on the grid of a track, a bus or the master; there is no " + toText(op.owner) + ".");
+        const auto* module = blockCalled(op.block.kind);
+        if (module == nullptr)
+            return refused("not-found", "There is no block \"" + op.block.kind + "\". The catalog lists them.");
+        if (auto problem = checkSettings(*module, op.block.settings))
+            return { {}, {}, problem };
+        const auto id = idFor(project, op.block.id);
+        if (!id)
+            return refused("exists", "The id " + std::to_string(op.block.id) + " is taken.");
+        AddBlock done = op;
+        done.block.id = *id;
+        layout->blocks.push_back(done.block);
+        project.nextId = std::max(project.nextId, *id + 1);
+        return applied(done, { RemoveBlock { *id } });
+    }
+
+    Applied operator()(const RemoveBlock& op) const
+    {
+        const auto place = project.block(op.id);
+        if (!place)
+            return refused("not-found", notFound(Ref::block(op.id)));
+        auto& layout = *place->grid;
+        // Undo puts the block back first, then its cables.
+        std::vector<Operation> undo { AddBlock { place->owner, place->block() } };
+        const auto touches = [&](const GridCable& cable) { return cable.from.block == op.id || cable.to.block == op.id; };
+        for (const auto& cable : layout.cables)
+            if (touches(cable))
+                undo.push_back(Connect { place->owner, cable });
+        std::erase_if(layout.cables, touches);
+        layout.blocks.erase(layout.blocks.begin() + static_cast<std::ptrdiff_t>(place->index));
+        return applied(op, std::move(undo));
+    }
+
+    Applied operator()(const Connect& op) const
+    {
+        auto* layout = project.grid(op.owner);
+        if (layout == nullptr)
+            return refused("not-found", notFound(op.owner));
+        if (auto problem = checkCable(project, op.owner, *layout, op.cable))
+            return { {}, {}, problem };
+        layout->cables.push_back(op.cable);
+        return applied(op, { Disconnect { op.owner, op.cable } });
+    }
+
+    Applied operator()(const Disconnect& op) const
+    {
+        auto* layout = project.grid(op.owner);
+        if (layout == nullptr)
+            return refused("not-found", notFound(op.owner));
+        const auto found = std::find(layout->cables.begin(), layout->cables.end(), op.cable);
+        if (found == layout->cables.end())
+            return refused("not-found", "Those two ports are not joined.");
+        layout->cables.erase(found);
+        return applied(op, { Connect { op.owner, op.cable } });
+    }
 };
 
 } // namespace
@@ -912,6 +1106,8 @@ const std::vector<PropertyRule>& propertyRules()
         { Kind::region, "fade-in", "number", "An audio region's fade in, in frames" },
         { Kind::region, "fade-out", "number", "An audio region's fade out, in frames" },
         { Kind::region, "reversed", "flag", "Whether an audio region plays backwards" },
+        { Kind::track, "instrument.<setting>", "number", "A setting of its instrument; the catalog lists them, with their units and ranges" },
+        { Kind::block, "<setting>", "number", "A setting of the block; the catalog lists them, with their units and ranges" },
     };
     return rules;
 }
@@ -955,6 +1151,14 @@ std::optional<Value> property(const Project& project, Ref target, std::string_vi
                     return Value { static_cast<std::int64_t>(track->input) };
                 if (name == "input-channels")
                     return Value { static_cast<std::int64_t>(track->inputChannels) };
+                if (name.starts_with("instrument."))
+                {
+                    const auto* module = instrumentCalled(track->instrument);
+                    const auto setting = name.substr(11);
+                    if (module == nullptr || settingOf(*module, setting) == nullptr)
+                        return std::nullopt;
+                    return Value { valueOf(*module, track->instrumentSettings, setting) };
+                }
                 return strip(track->strip);
             }
             return std::nullopt;
@@ -971,6 +1175,11 @@ std::optional<Value> property(const Project& project, Ref target, std::string_vi
         case Kind::recording:
             if (const auto* source = project.recording(target.id); source != nullptr && name == "name")
                 return Value { source->name };
+            return std::nullopt;
+        case Kind::block:
+            if (const auto place = project.block(target.id))
+                if (const auto* module = blockCalled(place->block().kind); module != nullptr && settingOf(*module, name) != nullptr)
+                    return Value { valueOf(*module, place->block().settings, name) };
             return std::nullopt;
         case Kind::region:
             if (const auto place = project.region(target.id))

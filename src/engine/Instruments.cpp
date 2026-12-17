@@ -1,5 +1,7 @@
 #include "engine/Instrument.h"
 
+#include "engine/Settings.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -38,19 +40,25 @@ void inTurn(std::span<const Note> notes, int samples, Start&& start, Render&& re
 class TestSynth final : public Instrument
 {
 public:
+    explicit TestSynth(const Settings& settings) { settings_.setAll(settings); }
+
     std::string_view id() const override { return "test-synth"; }
     const std::vector<Output>& outputs() const override { return outputs_; }
+    std::optional<std::string> set(std::string_view setting, double value) override { return settings_.set(setting, value); }
 
     void prepare(double sampleRate, int) override
     {
         sampleRate_ = sampleRate;
-        attackStep_ = static_cast<float>(1.0 / (0.005 * sampleRate));
-        releaseStep_ = static_cast<float>(1.0 / (0.25 * sampleRate));
         silence();
     }
 
     void render(std::span<const Note> notes, float* const* channels, int samples) override
     {
+        // The settings, as they are for this block: level, attack, release, octave, in the catalog's order.
+        gain_ = settings_[0] <= -60.0 ? 0.0f : static_cast<float>(std::pow(10.0, settings_[0] / 20.0));
+        attackStep_ = static_cast<float>(1000.0 / (settings_[1] * sampleRate_));
+        releaseStep_ = static_cast<float>(1000.0 / (settings_[2] * sampleRate_));
+        octave_ = static_cast<float>(settings_[3]);
         std::fill_n(channels[0], samples, 0.0f);
         inTurn(
             notes, samples, [this](const Note& note) { start(note); },
@@ -98,8 +106,8 @@ private:
         for (int i = 0; i < count; ++i)
         {
             voice.level = voice.held ? std::min(1.0f, voice.level + attackStep_) : std::max(0.0f, voice.level - releaseStep_);
-            const auto sample = std::sin(twoPi * voice.phase) + 0.3f * std::sin(2.0f * twoPi * voice.phase);
-            out[i] += 0.15f * voice.velocity * voice.level * sample;
+            const auto sample = std::sin(twoPi * voice.phase) + octave_ * std::sin(2.0f * twoPi * voice.phase);
+            out[i] += 0.15f * gain_ * voice.velocity * voice.level * sample;
             voice.phase += voice.step;
             voice.phase -= std::floor(voice.phase);
         }
@@ -109,8 +117,9 @@ private:
 
     std::vector<Output> outputs_ { { "Out", 2 } };
     std::array<Voice, 16> voices_ {};
+    SettingValues settings_ { *instrumentCalled("test-synth") };
     double sampleRate_ = 48000.0;
-    float attackStep_ = 0.0f, releaseStep_ = 0.0f;
+    float attackStep_ = 0.0f, releaseStep_ = 0.0f, gain_ = 1.0f, octave_ = 0.3f;
 };
 
 // Four drums made from sines and noise, on notes 36 (kick), 38 (snare), 42 (hat) and 39 (clap): enough to show a kit whose
@@ -118,14 +127,22 @@ private:
 class TestKit final : public Instrument
 {
 public:
-    explicit TestKit(int outputCount)
+    explicit TestKit(const Settings& settings)
     {
-        for (int i = 0; i < std::max(outputCount, 1); ++i)
-            outputs_.push_back({ outputCount == 1 ? std::string { "Out" } : padNames[static_cast<std::size_t>(i) % padNames.size()], 2 });
+        settings_.setAll(settings);
+        // Its outputs are the catalog's, for these settings.
+        for (const auto& output : instrumentOutputs(settings_.module(), settings))
+            outputs_.push_back({ output.name, output.channels });
     }
 
     std::string_view id() const override { return "test-kit"; }
     const std::vector<Output>& outputs() const override { return outputs_; }
+
+    // The number of outputs is fixed when the kit is made; a new number makes a new kit.
+    std::optional<std::string> set(std::string_view setting, double value) override
+    {
+        return setting == "outputs" ? std::optional<std::string> { "The kit's outputs are fixed when it is made." } : settings_.set(setting, value);
+    }
 
     void prepare(double sampleRate, int) override
     {
@@ -135,6 +152,7 @@ public:
 
     void render(std::span<const Note> notes, float* const* channels, int samples) override
     {
+        gain_ = settings_[0] <= -60.0 ? 0.0f : static_cast<float>(std::pow(10.0, settings_[0] / 20.0));
         for (int c = 0; c < channelCount(); ++c)
             std::fill_n(channels[c], samples, 0.0f);
         inTurn(
@@ -165,7 +183,6 @@ private:
     };
 
     static constexpr std::array<int, 4> padNotes { 36, 38, 42, 39 };
-    inline static const std::array<std::string, 4> padNames { "Kick", "Snare", "Hat", "Clap" };
 
     void start(const Note& note)
     {
@@ -210,14 +227,15 @@ private:
                     break;
             }
             hit.phase -= std::floor(hit.phase);
-            left[i] += 0.6f * hit.velocity * sample;
-            right[i] += 0.6f * hit.velocity * sample;
+            left[i] += 0.6f * gain_ * hit.velocity * sample;
+            right[i] += 0.6f * gain_ * hit.velocity * sample;
         }
     }
 
     std::vector<Output> outputs_;
+    SettingValues settings_ { *instrumentCalled("test-kit") };
     std::array<Hit, 4> pads_ {};
-    float sampleRate_ = 48000.0f;
+    float sampleRate_ = 48000.0f, gain_ = 1.0f;
     std::uint32_t seed_ = 0x9E3779B9u;
 };
 
@@ -231,18 +249,21 @@ int Instrument::channelCount() const
     return count;
 }
 
-std::unique_ptr<Instrument> makeInstrument(std::string_view id)
+std::unique_ptr<Instrument> makeInstrument(std::string_view id, const Settings& settings)
 {
     if (id == "test-synth")
-        return std::make_unique<TestSynth>();
+        return std::make_unique<TestSynth>(settings);
     if (id == "test-kit")
-        return std::make_unique<TestKit>(4);
+        return std::make_unique<TestKit>(settings);
     return nullptr;
 }
 
 std::vector<std::string_view> instrumentIds()
 {
-    return { "test-synth", "test-kit" };
+    std::vector<std::string_view> ids;
+    for (const auto& module : instrumentCatalog())
+        ids.push_back(module.kind);
+    return ids;
 }
 
 } // namespace cygnus::engine

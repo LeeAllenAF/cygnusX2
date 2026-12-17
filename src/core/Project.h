@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Catalog.h"
 #include "core/Id.h"
 #include "core/Time.h"
 
@@ -93,6 +94,47 @@ struct Region
     bool operator==(const Region&) const = default;
 };
 
+// A block on a grid: an effect, or a source of modulation, of a kind in the catalog. Its id is the project's, like a
+// track's, so an agent can name it: "block:12".
+struct GridBlock
+{
+    std::uint64_t id = 0;
+    std::string kind;
+    Settings settings; // only those set; the rest are at their standard
+
+    bool operator==(const GridBlock&) const = default;
+};
+
+// One end of a cable: a port of a block, or of the grid itself (block 0). As a cable's start, block 0 is one of the grid's
+// input points; as its end, the grid's output.
+struct GridEnd
+{
+    std::uint64_t block = 0;
+    int port = 0;
+
+    bool operator==(const GridEnd&) const = default;
+};
+
+struct GridCable
+{
+    GridEnd from;
+    GridEnd to;
+
+    bool operator==(const GridCable&) const = default;
+};
+
+// Effects joined by cables: the flexible way to route, chain and modulate them (decided 2026-12-17). Every track, bus and
+// the master has one. A track's grid has an input point for each output of its instrument, or one stereo point on an audio
+// track; a bus's and the master's have one stereo point. With no cables at all, every input point goes straight to the
+// output, so a new track needs nothing; once there is a cable, only cables carry sound.
+struct GridLayout
+{
+    std::vector<GridBlock> blocks;
+    std::vector<GridCable> cables;
+
+    bool operator==(const GridLayout&) const = default;
+};
+
 // The unit of everything: an instrument or recordings, its grid, its strip, and its regions on the song's lane. Its clips
 // come later.
 struct Track
@@ -101,6 +143,8 @@ struct Track
     TrackKind kind = TrackKind::instrument;
     std::string name;
     std::string instrument;   // the instrument that plays its notes, such as "test-synth"; empty for none
+    Settings instrumentSettings; // only those set; kept across a change of instrument, and used again if it comes back
+    GridLayout grid;
     std::uint32_t colour = 0; // 0xRRGGBB
     std::uint64_t group = 0;  // the group it is filed in, or 0
     Strip strip;
@@ -135,6 +179,7 @@ struct Bus
     std::string name;
     std::uint32_t colour = 0;
     Strip strip;
+    GridLayout grid;
 
     bool operator==(const Bus&) const = default;
 };
@@ -142,6 +187,7 @@ struct Bus
 struct Master
 {
     double levelDb = 0.0;
+    GridLayout grid;
 
     bool operator==(const Master&) const = default;
 };
@@ -195,6 +241,24 @@ struct Project
 
     // Where a region ends on the song's time line. An audio region's end in ticks moves with the tempo.
     Ticks endOf(const Track& track, const Region& region) const;
+
+    // The grid of a track, a bus or the master, or nothing.
+    GridLayout* grid(Ref owner);
+    const GridLayout* grid(Ref owner) const;
+
+    // A block, whose grid it is on, and its place there.
+    struct BlockPlace
+    {
+        Ref owner;
+        GridLayout* grid = nullptr;
+        std::size_t index = 0;
+        GridBlock& block() const { return grid->blocks[index]; }
+    };
+    std::optional<BlockPlace> block(std::uint64_t id);
+    std::optional<BlockPlace> block(std::uint64_t id) const;
+
+    // A grid's input points: an instrument's outputs, or one stereo point.
+    std::vector<PortInfo> gridPoints(Ref owner) const;
 };
 
 } // namespace cygnus
