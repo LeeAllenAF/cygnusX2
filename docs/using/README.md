@@ -1,9 +1,9 @@
 ---
 title: Using CygnusX2
-description: The manual's first page - what the early app does today, how to play it from the computer's keys or a MIDI keyboard, launching a clip and going back to the song, and how to choose the audio and MIDI devices. Read before trying a build.
+description: The manual's first page - what the early app does today, how to play it from the computer's keys or a MIDI keyboard, launching a clip and going back to the song, how to choose the audio and MIDI devices, and where agents connect. Read before trying a build.
 section: using
 kind: guide
-tags: [getting-started, keys, audio-device, midi, clips, scenes]
+tags: [getting-started, keys, audio-device, midi, clips, scenes, agents]
 status: draft
 updated: 2026-12-17
 ---
@@ -36,6 +36,8 @@ one window that shows what the engine is doing, and two test tracks to play.
   brings your work back when it starts again. To begin afresh, close the app and move that folder away.
 - **A log** of what happens, for agents and for finding problems: `%LOCALAPPDATA%\CygnusX2\logs`, one file a run. It stays
   on your computer.
+- **A port for AI agents:** an agent such as Claude Code can read the project, change it, play it and listen to it, from
+  your computer only. How to connect one: [working with AI agents](agents.md).
 
 ## Playing it
 

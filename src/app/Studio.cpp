@@ -58,13 +58,14 @@ juce::String whenLaunched(const Project& project, bool playing)
 
 } // namespace
 
-Studio::Studio(bool withDevices)
+Studio::Studio(bool withDevices, juce::File folder) : folder_(std::move(folder))
 {
-    if (withDevices)
-    {
-        // Music, not Documents: Windows may move Documents into a OneDrive that syncs while a take is being written, and on
-        // the first rig it was an employer's.
+    // Music, not Documents: Windows may move Documents into a OneDrive that syncs while a take is being written, and on the
+    // first rig it was an employer's.
+    if (withDevices && folder_ == juce::File {})
         folder_ = juce::File::getSpecialLocation(juce::File::userMusicDirectory).getChildFile("CygnusX2").getChildFile("Projects").getChildFile("Untitled");
+    if (folder_ != juce::File {})
+    {
         if (folder_.getChildFile("project.json").existsAsFile())
         {
             auto opened = files::open(folder_);
@@ -110,6 +111,8 @@ Studio::Studio(bool withDevices)
         problem_ = host_->open();
         host_->setTrackToPlay(synthTrack());
     }
+    else
+        clock_ = std::make_unique<io::SilentClock>(engine_);
     startTimerHz(timerHz);
 }
 
@@ -117,9 +120,16 @@ Studio::~Studio()
 {
     stopTimer();
     host_.reset(); // the device stops calling the engine before the engine goes
+    clock_.reset();
     if (take_.open)
         finishTake({ false, take_.start, take_.read, take_.channels });
     save();
+}
+
+std::shared_ptr<const AudioData> Studio::audio(std::uint64_t recording) const
+{
+    const auto found = audio_.find(recording);
+    return found == audio_.end() ? nullptr : found->second;
 }
 
 std::uint64_t Studio::synthTrack() const

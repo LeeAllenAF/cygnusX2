@@ -5,6 +5,7 @@
 #include "files/AudioFiles.h"
 #include "files/ProjectFiles.h"
 #include "io/AudioHost.h"
+#include "io/SilentClock.h"
 
 #include <juce_events/juce_events.h>
 
@@ -18,15 +19,17 @@ namespace cygnus {
 class Studio final : private juce::Timer
 {
 public:
-    // With devices, the project lives in Music/CygnusX2/Projects/Untitled and opens again next time. Without them, for the
-    // smoke test, nothing is opened, read or written.
-    explicit Studio(bool withDevices);
+    // With devices, the project lives in `folder`, or Music/CygnusX2/Projects/Untitled if none is given, and opens again next
+    // time. Without devices the engine runs on a silent clock instead (--silent and the smoke test), and the project lives
+    // in `folder` if one is given; with none, for the smoke test, nothing is opened, read or written.
+    explicit Studio(bool withDevices, juce::File folder = {});
     ~Studio() override;
 
     engine::Engine& engine() { return engine_; }
     io::AudioHost* host() { return host_.get(); }
     const Project& project() const { return project_; }
     History& history() { return history_; }
+    std::shared_ptr<const AudioData> audio(std::uint64_t recording) const; // a recording's samples, if loaded
 
     // The demo tracks, until the window can make tracks: their ids, or 0.
     std::uint64_t synthTrack() const;
@@ -93,6 +96,7 @@ private:
     std::map<std::uint64_t, std::shared_ptr<const AudioData>> audio_;
     engine::Engine engine_;
     std::unique_ptr<io::AudioHost> host_;
+    std::unique_ptr<io::SilentClock> clock_; // in place of the devices, when there are none
     juce::String problem_, message_;
     bool click_ = false;
     int sinceMetrics_ = 0;

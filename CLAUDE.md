@@ -41,7 +41,7 @@ Each document also loads by itself when you work on the files it explains.
 - The rules in [CONTRIBUTING.md](CONTRIBUTING.md): saved work keeps loading, the audio thread never waits, tests open no
   devices, nothing is sent to outside gear that stores or overwrites settings unless asked.
 - Build and test with `python scripts/build.py` (Debug) or `python scripts/build.py release`.
-- Never start a second copy of the app beside one in use; only `--smoke-test` may, because it opens no device.
+- Never start a second copy of the app beside one in use; only `--smoke-test` and `--silent` may, because they open no device.
 - Download nothing but the pinned dependencies in `cmake/Dependencies.cmake` without asking.
 - Commit, merge and push only when the person you work with says so.
 

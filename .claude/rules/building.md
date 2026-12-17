@@ -37,8 +37,8 @@ adds what agents and a small laptop need:
 - **Presets** `windows-debug` and `windows-release`: Ninja and MSVC, into `build/<preset>`. Only Windows for the beta.
 - **Dependencies** (`cmake/Dependencies.cmake`): JUCE 9.0.7 and Catch2 3.16.1 at their release tags, fetched once into
   `build/deps` and read from there by every build folder.
-- **Our libraries**: `cygnus_core` and `cygnus_engine` (no JUCE), `cygnus_files` and `cygnus_io` (with JUCE), and the app.
-  The tests link core, engine and files; nothing in them opens a device.
+- **Our libraries**: `cygnus_core` and `cygnus_engine` (no JUCE), `cygnus_files`, `cygnus_io` and `cygnus_agent` (with JUCE),
+  and the app. The tests link core, engine, files and agent; nothing in them opens a device, and one listens on 127.0.0.1.
 - **JUCE compiled once** (`cmake/Juce.cmake`) into `cygnus_juce_modules`. Our code links `cygnus_juce`, whose headers count
   as system headers. Only the modules the app uses are listed: the window, audio devices and MIDI, and the settings page for
   them. ASIO is on, on Windows, from the SDK JUCE carries, under its GPLv3 option.

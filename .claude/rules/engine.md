@@ -58,6 +58,9 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
   `renderTrack` plays the track alone, soloed, through its grid and fader, faster than real time, into `AudioData` for each.
   The app writes each to a file and puts them as regions on one new audio track, so silence between them is not written.
   A bounce's engine is made `offline`, and keeps out of the log.
+- **Listening**: `renderMix` (`Render.h`) plays the whole mix the same way, with nothing armed and no click, for the agent
+  port's `listen`. Like `renderTrack` it makes an offline engine of its own, so it runs on any thread; each makes the
+  engine's 15 MB capture ring, which a render never uses.
 
 | Part | File | What |
 |---|---|---|
@@ -68,8 +71,10 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
 | The grid | `Grid.h`, `Grid.cpp` | blocks with audio and modulation ports, cables, built in play order from a project's `GridLayout`, loops refused. Blocks: `gain`, `delay`, `lfo`, with ports and settings from the catalog |
 | Transport | `Transport.h`, `Transport.cpp` | playhead, where play started (stop returns there), the loop; splits a block at the loop's end |
 | The engine | `Engine.h`, `Engine.cpp` | plans, mixing, the click, launching clips, metrics |
+| Rendering | `Render.h`, `Render.cpp` | `renderMix`, the whole mix offline |
 | Devices | `src/io/AudioHost.*` | any audio output, MIDI from the inputs turned on in the settings |
-| The app's studio | `src/app/Studio.*` | the project in `Music/CygnusX2/Projects/Untitled` with its journal, the recordings' audio, the engine and the devices; the demo tracks, scene 1 and the synth's clip in it; recording takes and bouncing; launching and To Song for the keys; metrics into the log |
+| No devices | `src/io/SilentClock.*` | a thread that calls `process()` in real time at 48 kHz and throws the sound away |
+| The app's studio | `src/app/Studio.*` | the project in `Music/CygnusX2/Projects/Untitled`, or the folder it is given, with its journal, the recordings' audio, the engine and the devices or the silent clock; the demo tracks, scene 1 and the synth's clip in it; recording takes and bouncing; launching and To Song for the keys; metrics into the log |
 
 ## Clips and scenes: the live view (2026-12-17)
 
@@ -109,7 +114,8 @@ Engine::tidy() <----- retired_ (queue) -------    each bus in order: grid -> fad
   sends; a soloed track silences tracks that are not; pre-fader sends leave before the fader.
 - **Devices are generic.** No code knows a device by name. MIDI inputs stay closed until turned on in the settings: opening
   a keyboard's port that another program holds can leave it silent.
-- **The smoke test opens no device**: `Studio(false)`.
+- **The smoke test and a silent copy open no device**: `Studio(false, folder)`, the folder empty for the smoke test. The
+  engine then runs on the `SilentClock`, so the transport moves and notes play as they would aloud.
 
 ## What it logs
 

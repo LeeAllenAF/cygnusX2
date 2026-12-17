@@ -19,6 +19,29 @@ synth's first sample of a note is 0, so a check that the samples before the note
 ticks or seconds into samples now allows a `nudge` (`src/engine/Engine.cpp`). To test a sample exactly, check the one after
 the note too, or use an audio click.
 
+### 2026-12-17: A windowless JUCE app cannot be asked to quit
+
+A plain `taskkill /PID` on the silent copy, which has no window, sent WM_CLOSE to JUCE's hidden message window, which
+destroyed it. The copy went on serving reads, but every change waited for a message thread that no longer ran, and answered
+`busy`. A silent copy now quits on `POST /quit`, which the app refuses; `taskkill /F` is for one that no longer answers.
+
+### 2026-12-17: MCP changed era on 2026-07-28
+
+The proposal and the brief assumed MCP's `initialize` handshake. The current specification (2026-07-28) has none: each request
+carries its version and capabilities in `params._meta`, mirrored in headers that must match. Clients of 2025 still send
+`initialize`, so the port serves both. Read the specification's current version before designing against a protocol.
+
+### 2026-12-17: JUCE writes -17.3 as -17.300000000000001
+
+`juce::JSON::toString` keeps 15 decimal places by default, which prints noise digits. Pass 0 to `withMaxDecimalPlaces` for
+the shortest text that reads back the same (`src/agent/Json.cpp`). `project.json` is still written with the default.
+
+### 2026-12-17: The codec cannot write a new region's id
+
+`refFromText` refuses id 0, so an `add-region` or `add-recording` read from JSON must name a free id, and one written before
+it is applied does not read back. The port gives the reader a stand-in id and resets it, so agents may leave it out
+(`readOperation` in `src/agent/Port.cpp`). Idea: let the reader itself take a missing id as "new" for those two.
+
 ### 2026-12-17: Documents was a company OneDrive
 
 JUCE's `userDocumentsDirectory` follows Windows' redirection; on the person's laptop Documents is their employer's OneDrive,

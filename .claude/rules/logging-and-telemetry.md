@@ -69,4 +69,7 @@ the player said to the bandmate.
 | Recording takes and bounces in the log | built |
 | The live view in the log: each launch when asked (`live/launch_asked`), and what each track plays when it changes (`live/track_plays`), since the audio thread cannot log the moment itself | built |
 | A test that playing allocates nothing on the audio thread | built |
-| Metrics through the agent port, and a log that the window shows | not built: they come with the port and the interface |
+| The agent port's log: every request, refusal and event stream (see [the agent port](agent-port.md#what-it-logs)) | built |
+| A silent copy's log, in `%TEMP%\CygnusX2\silent logs`, apart from the app's | built |
+| Metrics through the agent port | partly: `get_state` gives the engine's load; the audio metrics are not served |
+| A log that the window shows | not built: it comes with the interface |
