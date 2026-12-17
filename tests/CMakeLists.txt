@@ -1,16 +1,20 @@
-# Tests of the core and of projects on disk. They open no audio device, MIDI port or window, and write only to temporary
-# folders (see CONTRIBUTING.md).
+# Tests of the core, the engine, projects on disk and the agent port. They open no audio device, MIDI port or window, and
+# write only to temporary folders (see CONTRIBUTING.md). One test of the port listens on 127.0.0.1 at a port the system picks.
 add_executable(cygnus_tests
+    test_agent_port.cpp
+    test_agent_schema.cpp
+    test_agent_server.cpp
     test_engine.cpp
     test_grid.cpp
     test_history.cpp
+    test_listen.cpp
     test_log.cpp
     test_operations.cpp
     test_project_files.cpp
     test_regions.cpp
     test_time.cpp
     test_version.cpp)
-target_link_libraries(cygnus_tests PRIVATE cygnus_core cygnus_engine cygnus_files Catch2::Catch2WithMain)
+target_link_libraries(cygnus_tests PRIVATE cygnus_core cygnus_engine cygnus_files cygnus_agent Catch2::Catch2WithMain)
 target_compile_definitions(cygnus_tests PRIVATE CYGNUS_EXPECTED_VERSION="${PROJECT_VERSION}")
 cygnus_strict(cygnus_tests)
 

@@ -9,7 +9,7 @@ juce_add_gui_app(CygnusX2
 target_sources(CygnusX2 PRIVATE Main.cpp MainWindow.cpp Studio.cpp)
 target_compile_definitions(CygnusX2 PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:CygnusX2,JUCE_PRODUCT_NAME>")
-target_link_libraries(CygnusX2 PRIVATE cygnus_io cygnus_files cygnus_juce)
+target_link_libraries(CygnusX2 PRIVATE cygnus_agent cygnus_io cygnus_files cygnus_juce)
 cygnus_strict(CygnusX2)
 
 if(CYGNUS_TESTS)

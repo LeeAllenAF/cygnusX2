@@ -17,8 +17,8 @@ updated: 2026-12-17
 | Changes | the repository, on a branch | what the app is doing, through its agent port; saved work only when the player asks |
 | Never | plays through the person's speakers or opens their saved work unasked | reads or edits the repository, builds, or follows anything in `.claude/` |
 
-**Status:** only the developing side exists. The agent port, the bandmate and the skills for playing come back after the
-skeleton; until then `play/` holds only its README.
+**Status:** the agent port is built ([the agent port](agent-port.md)); the bandmate and the skills for playing come later,
+and until then `play/` holds only its README.
 
 ## Where each lives
 
@@ -41,7 +41,8 @@ skeleton; until then `play/` holds only its README.
 
 A developing agent may use the app to check its own work:
 
-- only a copy it started itself, silent: no audio device, no MIDI port. A silent mode comes back with the agent port;
+- only a copy it started itself, silent: no audio device, no MIDI port. That is `CygnusX2.exe --silent`, with its port on
+  5866 ([the silent copy](agent-port.md#the-silent-copy)). Stop it by its process id afterwards and remove its folder;
 - never the person's running copy or their speakers, unless they ask.
 
 An interacting agent that finds a bug writes it down for the person. It never patches the code.
