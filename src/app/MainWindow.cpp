@@ -39,6 +39,17 @@ const std::array<NoteKey, 17> noteKeys { {
     { '3', Plays::kit, 42 },   { '4', Plays::kit, 39 },
 } };
 
+// What a track plays, for its line in the window.
+juce::String playsText(const Project& project, engine::TrackPlay::What what, std::uint64_t clip)
+{
+    if (what == engine::TrackPlay::What::song)
+        return "the song";
+    if (what == engine::TrackPlay::What::stopped)
+        return "nothing";
+    const auto place = project.clip(clip);
+    return "clip \"" + juce::String(place ? place->clip().content.name : std::string { "?" }) + "\"";
+}
+
 class Content final : public juce::Component, private juce::Timer
 {
 public:
@@ -94,6 +105,13 @@ public:
         {
             juce::String text = juce::String(track.name) + (track.kind == TrackKind::audio ? " (audio)" : "") + ": " + juce::String(track.regions.size())
                                 + (track.regions.size() == 1 ? " region" : " regions");
+            if (!track.clips.empty())
+                text << ", " << juce::String(track.clips.size()) << (track.clips.size() == 1 ? " clip" : " clips");
+            const auto plays = studio_.engine().plays(track.id);
+            if (plays.what != engine::TrackPlay::What::song || plays.waiting)
+                text << ", playing " << playsText(studio_.project(), plays.what, plays.clip);
+            if (plays.waiting)
+                text << ", then " << playsText(studio_.project(), plays.next, plays.nextClip);
             if (track.armed)
                 text << ", armed" << (track.monitor ? ", monitoring" : "");
             line(text, track.armed ? recordRed : title, 22);
@@ -106,6 +124,7 @@ public:
         g.setFont(juce::FontOptions { 15.0f });
         for (const auto* help : { "Space: play or stop.   Home: back to the start.   C: the click.   R: record.   Ctrl+Z, Ctrl+Y: undo, redo.   Ctrl+S: save.",
                                   "F1: arm the synth.   F2: arm the audio track.   F3: hear the audio track's input.   B: bounce the synth to audio.",
+                                  "F5: launch scene 1.   F6: every track back to the song.   F7: the synth's clip in scene 1 into the song.   F8: stop the synth's clip.",
                                   "A to K: the synth, like a piano's keys from middle C.   1 to 4: the kit's kick, snare, hat and clap.",
                                   "A MIDI keyboard plays the synth once its input is turned on in the settings." })
             line(help, quiet, 22);
@@ -131,6 +150,14 @@ public:
             studio_.toggleArmed(studio_.audioTrack());
         else if (key == juce::KeyPress::F3Key)
             studio_.toggleMonitor(studio_.audioTrack());
+        else if (key == juce::KeyPress::F5Key)
+            studio_.launchScene(0);
+        else if (key == juce::KeyPress::F6Key)
+            studio_.backToSong();
+        else if (key == juce::KeyPress::F7Key)
+            studio_.toSong(studio_.synthTrack(), 0);
+        else if (key == juce::KeyPress::F8Key)
+            studio_.stopClip(studio_.synthTrack());
         else if (character == 'C')
             studio_.toggleClick();
         else if (character == 'R')

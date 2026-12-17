@@ -242,11 +242,10 @@ Recording readRecording(const juce::var& object)
     return recording;
 }
 
-// A region writes only what its kind uses: a stretch of a recording, or notes.
-juce::var regionJson(const Region& region)
+// A region, or a clip's content, writes only what its kind uses: a stretch of a recording, or notes.
+void writeRegionBody(Object& object, const Region& region)
 {
-    Object object;
-    object.set("id", refText(Ref::region(region.id))).set("name", text(region.name)).set("start", whole(region.start)).set("gain", region.gainDb);
+    object.set("name", text(region.name)).set("gain", region.gainDb);
     if (region.recording != 0)
         object.set("recording", refText(Ref::recording(region.recording)))
             .set("offset", whole(region.offset))
@@ -261,15 +260,19 @@ juce::var regionJson(const Region& region)
             notes.add(Object().set("at", whole(note.at)).set("length", whole(note.length)).set("number", note.number).set("velocity", note.velocity));
         object.set("length", whole(region.length)).set("notes", notes);
     }
+}
+
+juce::var regionJson(const Region& region)
+{
+    Object object;
+    object.set("id", refText(Ref::region(region.id))).set("start", whole(region.start));
+    writeRegionBody(object, region);
     return object;
 }
 
-Region readRegion(const juce::var& object)
+void readRegionBody(const juce::var& object, Region& region)
 {
-    Region region;
-    region.id = readId(object, "id", Kind::region);
     region.name = readTextOr(object, "name", {});
-    region.start = readWhole(object, "start");
     region.gainDb = object["gain"].isVoid() ? 0.0 : readNumber(object, "gain");
     if (!object["recording"].isVoid())
     {
@@ -286,7 +289,43 @@ Region readRegion(const juce::var& object)
         for (const auto& note : readList(object, "notes"))
             region.notes.push_back({ readWhole(note, "at"), readWhole(note, "length"), static_cast<int>(readWhole(note, "number")), readNumber(note, "velocity") });
     }
+}
+
+Region readRegion(const juce::var& object)
+{
+    Region region;
+    region.id = readId(object, "id", Kind::region);
+    region.start = readWhole(object, "start");
+    readRegionBody(object, region);
     return region;
+}
+
+// A clip is its id, its scene, and its content's fields; the content starts at 0 and has no id of its own.
+juce::var clipJson(const Clip& clip)
+{
+    Object object;
+    object.set("id", refText(Ref::clip(clip.id))).set("scene", refText(Ref::scene(clip.scene)));
+    writeRegionBody(object, clip.content);
+    return object;
+}
+
+Clip readClip(const juce::var& object)
+{
+    Clip clip;
+    clip.id = readId(object, "id", Kind::clip);
+    clip.scene = readId(object, "scene", Kind::scene);
+    readRegionBody(object, clip.content);
+    return clip;
+}
+
+juce::var sceneJson(const Scene& scene)
+{
+    return Object().set("id", refText(Ref::scene(scene.id))).set("name", text(scene.name));
+}
+
+Scene readScene(const juce::var& object)
+{
+    return { readId(object, "id", Kind::scene), readText(object, "name") };
 }
 
 juce::var trackJson(const Track& track)
@@ -308,7 +347,13 @@ juce::var trackJson(const Track& track)
         .set("input", track.input)
         .set("inputChannels", track.inputChannels)
         .set("armed", track.armed)
-        .set("monitor", track.monitor);
+        .set("monitor", track.monitor)
+        .set("clips", [&] {
+            juce::Array<juce::var> clips;
+            for (const auto& clip : track.clips)
+                clips.add(clipJson(clip));
+            return clips;
+        }());
 }
 
 Track readTrack(const juce::var& object)
@@ -329,6 +374,9 @@ Track readTrack(const juce::var& object)
     track.inputChannels = static_cast<int>(readWholeOr(object, "inputChannels", 2));
     track.armed = !object["armed"].isVoid() && readFlag(object, "armed");
     track.monitor = !object["monitor"].isVoid() && readFlag(object, "monitor");
+    if (!object["clips"].isVoid())
+        for (const auto& clip : readList(object, "clips"))
+            track.clips.push_back(readClip(clip));
     return track;
 }
 
@@ -382,7 +430,11 @@ void checkProject(Project& project)
         ids.push_back(track.id);
         for (const auto& region : track.regions)
             ids.push_back(region.id);
+        for (const auto& clip : track.clips)
+            ids.push_back(clip.id);
     }
+    for (const auto& scene : project.scenes)
+        ids.push_back(scene.id);
     for (const auto& recording : project.recordings)
         ids.push_back(recording.id);
     for (const auto& group : project.groups)
@@ -407,6 +459,15 @@ void checkProject(Project& project)
         mend(track.strip);
         // A region whose recording is missing from the pool cannot play: it goes, rather than the project failing to open.
         std::erase_if(track.regions, [&](const Region& region) { return track.kind == TrackKind::audio && project.recording(region.recording) == nullptr; });
+        // So does a clip in a scene that is not there, or playing a recording that is not.
+        std::erase_if(track.clips, [&](const Clip& clip) {
+            return project.scene(clip.scene) == nullptr || (track.kind == TrackKind::audio && project.recording(clip.content.recording) == nullptr);
+        });
+        std::sort(track.clips.begin(), track.clips.end(), [](const Clip& a, const Clip& b) { return a.id < b.id; });
+        for (std::size_t i = 0; i < track.clips.size(); ++i)
+            for (std::size_t j = i + 1; j < track.clips.size(); ++j)
+                if (track.clips[i].scene == track.clips[j].scene)
+                    bad(toText(Ref::track(track.id)) + " has two clips in " + toText(Ref::scene(track.clips[i].scene)) + ".");
     }
     for (auto& bus : project.busses)
     {
@@ -467,6 +528,11 @@ Project readProject(const juce::var& json)
     if (!json["recordings"].isVoid())
         for (const auto& recording : readList(json, "recordings"))
             project.recordings.push_back(readRecording(recording));
+    // Added after version 1 was first written: missing means no scenes, and launches wait for the next bar of 4/4.
+    if (!json["scenes"].isVoid())
+        for (const auto& scene : readList(json, "scenes"))
+            project.scenes.push_back(readScene(scene));
+    project.launchQuantize = std::max<Ticks>(readWholeOr(json, "launchQuantize", project.launchQuantize), 0);
     project.master.levelDb = readNumber(need(json, "master"), "level");
 
     checkProject(project);
@@ -534,6 +600,21 @@ struct OperationWriter
     {
         return named(op).set("id", refText(Ref::region(op.id))).set("at", whole(op.at)).set("newId", idOrNull(Kind::region, op.newId));
     }
+    // A new scene or clip, id 0, is written with no id, as a new track is.
+    juce::var operator()(const AddScene& op) const
+    {
+        return named(op).set("id", idOrNull(Kind::scene, op.scene.id)).set("name", text(op.scene.name)).set("index", op.index);
+    }
+    juce::var operator()(const RemoveScene& op) const { return named(op).set("id", refText(Ref::scene(op.id))); }
+    juce::var operator()(const MoveScene& op) const { return named(op).set("id", refText(Ref::scene(op.id))).set("index", op.index); }
+    juce::var operator()(const PutClip& op) const
+    {
+        Object clip;
+        clip.set("id", idOrNull(Kind::clip, op.clip.id)).set("scene", refText(Ref::scene(op.clip.scene)));
+        writeRegionBody(clip, op.clip.content);
+        return named(op).set("track", refText(Ref::track(op.track))).set("clip", clip);
+    }
+    juce::var operator()(const RemoveClip& op) const { return named(op).set("id", refText(Ref::clip(op.id))); }
 
     template <typename Op>
     static Object named(const Op& op)
@@ -604,6 +685,23 @@ Operation readOperation(const juce::var& json)
         return MoveRegion { readId(json, "id", Kind::region), readWhole(json, "start"), readIdOrNone(json, "track", Kind::track) };
     if (name == "split-region")
         return SplitRegion { readId(json, "id", Kind::region), readWhole(json, "at"), readIdOrNone(json, "newId", Kind::region) };
+    if (name == "add-scene")
+        return AddScene { { readIdOrNone(json, "id", Kind::scene), readTextOr(json, "name", {}) }, readIndexOr(json, "index", -1) };
+    if (name == "remove-scene")
+        return RemoveScene { readId(json, "id", Kind::scene) };
+    if (name == "move-scene")
+        return MoveScene { readId(json, "id", Kind::scene), static_cast<int>(readWhole(json, "index")) };
+    if (name == "put-clip")
+    {
+        const auto& written = need(json, "clip");
+        Clip clip;
+        clip.id = readIdOrNone(written, "id", Kind::clip);
+        clip.scene = readId(written, "scene", Kind::scene);
+        readRegionBody(written, clip.content);
+        return PutClip { readId(json, "track", Kind::track), std::move(clip) };
+    }
+    if (name == "remove-clip")
+        return RemoveClip { readId(json, "id", Kind::clip) };
     bad("\"" + name + "\" is not an operation.");
 }
 
@@ -644,6 +742,13 @@ juce::var toJson(const Project& project)
                 recordings.add(recordingJson(recording));
             return recordings;
         }())
+        .set("scenes", [&] {
+            juce::Array<juce::var> scenes;
+            for (const auto& scene : project.scenes)
+                scenes.add(sceneJson(scene));
+            return scenes;
+        }())
+        .set("launchQuantize", whole(project.launchQuantize))
         .set("master", Object().set("level", project.master.levelDb));
 }
 

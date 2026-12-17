@@ -10,11 +10,12 @@ namespace cygnus {
 
 namespace {
 
-constexpr std::array<std::string_view, 27> operationNames {
+constexpr std::array<std::string_view, 32> operationNames {
     "add-track",     "remove-track",     "restore-track", "move-track",    "add-group",      "remove-group", "restore-group",
     "add-bus",       "remove-bus",       "restore-bus",   "set",           "set-output",     "set-send",     "remove-send",
     "set-meter",     "remove-meter",     "set-tempo",     "remove-tempo",  "set-key",        "remove-key",   "add-recording",
     "remove-recording", "add-region",    "remove-region", "replace-region", "move-region",   "split-region",
+    "add-scene",     "remove-scene",     "move-scene",    "put-clip",      "remove-clip",
 };
 static_assert(operationNames.size() == std::variant_size_v<Operation>, "every operation has a name");
 
@@ -89,7 +90,7 @@ std::optional<Error> checkLevel(double levelDb)
 bool takenId(const Project& project, std::uint64_t id)
 {
     return project.track(id) != nullptr || project.group(id) != nullptr || project.bus(id) != nullptr || project.recording(id) != nullptr
-           || project.region(id).has_value();
+           || project.region(id).has_value() || project.scene(id) != nullptr || project.clip(id).has_value();
 }
 
 // A region fits its track: a stretch inside a recording on an audio track, notes inside it on an instrument track.
@@ -125,6 +126,14 @@ std::optional<Error> checkRegion(const Project& project, const Track& track, con
     if (!std::is_sorted(region.notes.begin(), region.notes.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.at < b.at; }))
         return error("bad-value", "A region's notes are listed in the order they start.");
     return std::nullopt;
+}
+
+// A clip's content is a region that starts at 0, with no id of its own, held to a region's rules.
+std::optional<Error> checkClipContent(const Project& project, const Track& track, const Region& content)
+{
+    if (content.start != 0 || content.id != 0)
+        return error("bad-value", "A clip's content starts at 0, and has no id of its own: the clip's id names it.");
+    return checkRegion(project, track, content);
 }
 
 std::optional<Error> checkFileName(const std::string& file)
@@ -265,9 +274,54 @@ std::optional<Error> setProperty(Project& project, Ref target, const std::string
         return std::nullopt;
     };
 
+    // A region and a clip's content share their properties, and the rules they are checked by.
+    const auto regionLike = [&](const Track& track, Region& into, bool clip) -> std::optional<Error> {
+        auto changed = into;
+        if (name == "name")
+        {
+            if (auto problem = text(changed.name))
+                return problem;
+        }
+        else if (name == "gain")
+        {
+            const auto given = asNumber(value);
+            if (!given)
+                return wrongType("a gain in dB");
+            changed.gainDb = *given;
+        }
+        else if (name == "fade-in" || name == "fade-out")
+        {
+            const auto given = asWhole(value);
+            if (!given)
+                return wrongType("a length in frames");
+            (name == "fade-in" ? changed.fadeIn : changed.fadeOut) = *given;
+        }
+        else if (name == "reversed")
+        {
+            if (auto problem = flag(changed.reversed))
+                return problem;
+        }
+        else
+            return unknown();
+        if (auto problem = clip ? checkClipContent(project, track, changed) : checkRegion(project, track, changed))
+            return problem;
+        into = changed;
+        return std::nullopt;
+    };
+
     switch (target.kind)
     {
         case Kind::project:
+            if (name == "launch-quantize")
+            {
+                const auto given = asWhole(value);
+                if (!given)
+                    return wrongType("a length in ticks, 960 a quarter note");
+                if (*given < 0)
+                    return error("out-of-range", where + " is 0, for at once, or a length in ticks.");
+                project.launchQuantize = *given;
+                return std::nullopt;
+            }
             return name == "name" ? text(project.name) : unknown();
         case Kind::master:
             return name == "level" ? level(project.master.levelDb) : unknown();
@@ -276,38 +330,15 @@ std::optional<Error> setProperty(Project& project, Ref target, const std::string
         case Kind::region:
         {
             const auto place = *project.region(target.id);
-            auto changed = place.region();
-            if (name == "name")
-            {
-                if (auto problem = text(changed.name))
-                    return problem;
-            }
-            else if (name == "gain")
-            {
-                const auto given = asNumber(value);
-                if (!given)
-                    return wrongType("a gain in dB");
-                changed.gainDb = *given;
-            }
-            else if (name == "fade-in" || name == "fade-out")
-            {
-                const auto given = asWhole(value);
-                if (!given)
-                    return wrongType("a length in frames");
-                (name == "fade-in" ? changed.fadeIn : changed.fadeOut) = *given;
-            }
-            else if (name == "reversed")
-            {
-                if (auto problem = flag(changed.reversed))
-                    return problem;
-            }
-            else
-                return unknown();
-            if (auto problem = checkRegion(project, *place.track, changed))
-                return problem;
-            place.region() = changed;
-            return std::nullopt;
+            return regionLike(*place.track, place.region(), false);
         }
+        case Kind::clip:
+        {
+            const auto place = *project.clip(target.id);
+            return regionLike(*place.track, place.clip().content, true);
+        }
+        case Kind::scene:
+            return name == "name" ? text(project.scene(target.id)->name) : unknown();
         case Kind::track:
         {
             auto& track = *project.track(target.id);
@@ -414,6 +445,7 @@ struct Applier
         if (done.track.group != 0 && project.group(done.track.group) == nullptr)
             done.track.group = 0;
         letGoOfMissing(project, done.track.strip);
+        std::erase_if(done.track.clips, [&](const Clip& clip) { return project.scene(clip.scene) == nullptr; });
         done.index = placeFor(op.index, project.tracks.size());
         project.tracks.insert(project.tracks.begin() + done.index, done.track);
         project.nextId = std::max(project.nextId, done.track.id + 1);
@@ -713,6 +745,10 @@ struct Applier
             for (const auto& region : track.regions)
                 if (region.recording == op.id)
                     return refused("in-use", toText(Ref::region(region.id)) + " plays " + toText(Ref::recording(op.id)) + ".");
+        for (const auto& track : project.tracks)
+            for (const auto& clip : track.clips)
+                if (clip.content.recording == op.id)
+                    return refused("in-use", toText(Ref::clip(clip.id)) + " plays " + toText(Ref::recording(op.id)) + ".");
         auto removed = project.recordings[static_cast<std::size_t>(index)];
         project.recordings.erase(project.recordings.begin() + index);
         return applied(op, { AddRecording { std::move(removed) } });
@@ -850,6 +886,103 @@ struct Applier
         project.nextId = std::max(project.nextId, *newId + 1);
         return applied(SplitRegion { op.id, op.at, *newId }, { RemoveRegion { *newId }, ReplaceRegion { original } });
     }
+
+    Applied operator()(const AddScene& op) const
+    {
+        const auto id = idFor(project, op.scene.id);
+        if (!id)
+            return refused("exists", "The id " + std::to_string(op.scene.id) + " is taken.");
+        AddScene done = op;
+        done.scene.id = *id;
+        done.index = placeFor(op.index, project.scenes.size());
+        if (done.scene.name.empty())
+            done.scene.name = numbered("Scene", project.scenes.size());
+        else if (auto problem = checkName(done.scene.name))
+            return { {}, {}, problem };
+        project.scenes.insert(project.scenes.begin() + done.index, done.scene);
+        project.nextId = std::max(project.nextId, *id + 1);
+        return applied(done, { RemoveScene { *id } });
+    }
+
+    Applied operator()(const RemoveScene& op) const
+    {
+        const auto index = indexOf(project.scenes, op.id);
+        if (index < 0)
+            return refused("not-found", notFound(Ref::scene(op.id)));
+        // Its clips go with it. Undo brings the row back first, then each clip.
+        std::vector<Operation> undo { AddScene { project.scenes[static_cast<std::size_t>(index)], index } };
+        for (auto& track : project.tracks)
+        {
+            for (const auto& clip : track.clips)
+                if (clip.scene == op.id)
+                    undo.push_back(PutClip { track.id, clip });
+            std::erase_if(track.clips, [&](const Clip& clip) { return clip.scene == op.id; });
+        }
+        project.scenes.erase(project.scenes.begin() + index);
+        return applied(op, std::move(undo));
+    }
+
+    Applied operator()(const MoveScene& op) const
+    {
+        const auto from = indexOf(project.scenes, op.id);
+        if (from < 0)
+            return refused("not-found", notFound(Ref::scene(op.id)));
+        MoveScene done = op;
+        done.index = std::clamp(op.index, 0, static_cast<int>(project.scenes.size()) - 1);
+        auto scene = std::move(project.scenes[static_cast<std::size_t>(from)]);
+        project.scenes.erase(project.scenes.begin() + from);
+        project.scenes.insert(project.scenes.begin() + done.index, std::move(scene));
+        return applied(done, { MoveScene { op.id, from } });
+    }
+
+    Applied operator()(const PutClip& op) const
+    {
+        auto* track = project.track(op.track);
+        if (track == nullptr)
+            return refused("not-found", notFound(Ref::track(op.track)));
+        if (project.scene(op.clip.scene) == nullptr)
+            return refused("not-found", notFound(Ref::scene(op.clip.scene)));
+        auto& clips = track->clips;
+        const auto there = std::find_if(clips.begin(), clips.end(), [&](const Clip& clip) { return clip.scene == op.clip.scene; });
+        // The clip in the slot keeps its id when it is given; any other id must be free.
+        const auto same = op.clip.id != 0 && there != clips.end() && there->id == op.clip.id;
+        const auto id = same ? std::optional { op.clip.id } : idFor(project, op.clip.id);
+        if (!id)
+            return refused("exists", "The id " + std::to_string(op.clip.id) + " is taken.");
+        PutClip done = op;
+        done.clip.id = *id;
+        if (done.clip.content.name.empty())
+        {
+            const auto* source = project.recording(done.clip.content.recording);
+            done.clip.content.name = source != nullptr ? source->name : track->name;
+        }
+        if (auto problem = checkClipContent(project, *track, done.clip.content))
+            return { {}, {}, problem };
+
+        std::vector<Operation> undo;
+        if (there != clips.end())
+        {
+            undo.push_back(PutClip { track->id, *there });
+            clips.erase(there);
+        }
+        else
+            undo.push_back(RemoveClip { *id });
+        // Clips are kept in the order of their ids, so undo puts one back exactly where it was.
+        const auto place = std::upper_bound(clips.begin(), clips.end(), *id, [](std::uint64_t value, const Clip& clip) { return value < clip.id; });
+        clips.insert(place, done.clip);
+        project.nextId = std::max(project.nextId, *id + 1);
+        return applied(done, std::move(undo));
+    }
+
+    Applied operator()(const RemoveClip& op) const
+    {
+        const auto place = project.clip(op.id);
+        if (!place)
+            return refused("not-found", notFound(Ref::clip(op.id)));
+        auto removed = place->clip();
+        place->track->clips.erase(place->track->clips.begin() + static_cast<std::ptrdiff_t>(place->index));
+        return applied(op, { PutClip { place->track->id, std::move(removed) } });
+    }
 };
 
 } // namespace
@@ -912,6 +1045,13 @@ const std::vector<PropertyRule>& propertyRules()
         { Kind::region, "fade-in", "number", "An audio region's fade in, in frames" },
         { Kind::region, "fade-out", "number", "An audio region's fade out, in frames" },
         { Kind::region, "reversed", "flag", "Whether an audio region plays backwards" },
+        { Kind::project, "launch-quantize", "number", "Where launches in the live view wait for: a multiple of this many ticks on the time line, 960 a quarter note; 0 for at once" },
+        { Kind::scene, "name", "text", "Its name" },
+        { Kind::clip, "name", "text", "Its name" },
+        { Kind::clip, "gain", "number", "Its gain in dB: -120, silence, to +24" },
+        { Kind::clip, "fade-in", "number", "An audio clip's fade in, in frames, each time round" },
+        { Kind::clip, "fade-out", "number", "An audio clip's fade out, in frames, each time round" },
+        { Kind::clip, "reversed", "flag", "Whether an audio clip plays backwards" },
     };
     return rules;
 }
@@ -929,10 +1069,25 @@ std::optional<Value> property(const Project& project, Ref target, std::string_vi
             return Value { from.solo };
         return std::nullopt;
     };
+    const auto regionLike = [&](const Region& region) -> std::optional<Value> {
+        if (name == "name")
+            return Value { region.name };
+        if (name == "gain")
+            return Value { region.gainDb };
+        if (name == "fade-in")
+            return Value { static_cast<std::int64_t>(region.fadeIn) };
+        if (name == "fade-out")
+            return Value { static_cast<std::int64_t>(region.fadeOut) };
+        if (name == "reversed")
+            return Value { region.reversed };
+        return std::nullopt;
+    };
 
     switch (target.kind)
     {
         case Kind::project:
+            if (name == "launch-quantize")
+                return Value { static_cast<std::int64_t>(project.launchQuantize) };
             return name == "name" ? std::optional { Value { project.name } } : std::nullopt;
         case Kind::master:
             return name == "level" ? std::optional { Value { project.master.levelDb } } : std::nullopt;
@@ -974,19 +1129,15 @@ std::optional<Value> property(const Project& project, Ref target, std::string_vi
             return std::nullopt;
         case Kind::region:
             if (const auto place = project.region(target.id))
-            {
-                const auto& region = place->region();
-                if (name == "name")
-                    return Value { region.name };
-                if (name == "gain")
-                    return Value { region.gainDb };
-                if (name == "fade-in")
-                    return Value { static_cast<std::int64_t>(region.fadeIn) };
-                if (name == "fade-out")
-                    return Value { static_cast<std::int64_t>(region.fadeOut) };
-                if (name == "reversed")
-                    return Value { region.reversed };
-            }
+                return regionLike(place->region());
+            return std::nullopt;
+        case Kind::clip:
+            if (const auto place = project.clip(target.id))
+                return regionLike(place->clip().content);
+            return std::nullopt;
+        case Kind::scene:
+            if (const auto* scene = project.scene(target.id); scene != nullptr && name == "name")
+                return Value { scene->name };
             return std::nullopt;
         case Kind::group:
             if (const auto* group = project.group(target.id))

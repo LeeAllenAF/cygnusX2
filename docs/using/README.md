@@ -1,9 +1,9 @@
 ---
 title: Using CygnusX2
-description: The manual's first page - what the early app does today, how to play it from the computer's keys or a MIDI keyboard, and how to choose the audio and MIDI devices. Read before trying a build.
+description: The manual's first page - what the early app does today, how to play it from the computer's keys or a MIDI keyboard, launching a clip and going back to the song, and how to choose the audio and MIDI devices. Read before trying a build.
 section: using
 kind: guide
-tags: [getting-started, keys, audio-device, midi]
+tags: [getting-started, keys, audio-device, midi, clips, scenes]
 status: draft
 updated: 2026-12-17
 ---
@@ -21,6 +21,12 @@ one window that shows what the engine is doing, and two test tracks to play.
   first of each bar.
 - **Recording:** arm a track, press R, play. An audio track records the interface's first two inputs; the synth records the
   notes you play to it. When you press R again, or stop, what you recorded becomes a region on the track's lane.
+- **Clips and scenes,** the start of the live view: besides its lane in the song, each track has a slot in each scene for a
+  clip, a loop it plays over and over. A new project has scene 1, with a two-bar riff on the synth. Launch it (F5) and it
+  takes the synth over from the song at the next bar, from the riff's start; send every track back to the song (F6) and the
+  synth plays its lane again, also at the next bar. While stopped, a launch starts playing and happens at once. F7 copies
+  the riff into the song at the playhead as a region, and undo takes it out again. The synth's line in the window says what
+  it plays, and what it plays next. A project made before this has no scenes yet, so F5 says so.
 - **Bounce:** the synth's regions, played through its effects and fader, become audio on a new track: one region for each
   stretch where the synth sounds, so the silence between them is left out.
 - **Undo** takes back any change, a whole recording included.
@@ -43,6 +49,10 @@ one window that shows what the engine is doing, and two test tracks to play.
 | F2 | Arm the audio track to record the interface's inputs 1 and 2 |
 | F3 | Hear the audio track's input through it while it is armed |
 | B | Bounce the synth to a new audio track |
+| F5 | Launch scene 1: its clips take their tracks over at the next bar |
+| F6 | Every track back to the song, at the next bar |
+| F7 | The synth's clip in scene 1 into the song at the playhead, as a region |
+| F8 | Stop the synth's clip: the synth is silent until F5 or F6 |
 | Ctrl+Z, Ctrl+Y | Undo, redo |
 | Ctrl+S | Save now |
 | A, W, S, E, D, F, T, G, Y, H, U, J, K | The synth, like a piano's keys from middle C |

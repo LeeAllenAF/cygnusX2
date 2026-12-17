@@ -72,6 +72,8 @@ bool Project::exists(Ref ref) const
         case Kind::bus: return bus(ref.id) != nullptr;
         case Kind::recording: return recording(ref.id) != nullptr;
         case Kind::region: return region(ref.id).has_value();
+        case Kind::scene: return scene(ref.id) != nullptr;
+        case Kind::clip: return clip(ref.id).has_value();
     }
     return false;
 }
@@ -100,6 +102,23 @@ Ticks Project::endOf(const Track& track, const Region& region) const
     const auto* source = recording(region.recording);
     const auto seconds = source == nullptr ? 0.0 : static_cast<double>(region.frames) / source->sampleRate;
     return time.tempos.ticksAt(time.tempos.secondsAt(region.start) + seconds);
+}
+
+Scene* Project::scene(std::uint64_t id) { return findById(scenes, id); }
+const Scene* Project::scene(std::uint64_t id) const { return findById(scenes, id); }
+
+std::optional<Project::ClipPlace> Project::clip(std::uint64_t id)
+{
+    for (auto& track : tracks)
+        for (std::size_t i = 0; i < track.clips.size(); ++i)
+            if (track.clips[i].id == id)
+                return ClipPlace { &track, i };
+    return std::nullopt;
+}
+
+std::optional<Project::ClipPlace> Project::clip(std::uint64_t id) const
+{
+    return const_cast<Project&>(*this).clip(id);
 }
 
 bool Project::reaches(std::uint64_t fromBus, std::uint64_t toBus) const

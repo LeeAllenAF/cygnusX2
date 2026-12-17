@@ -67,5 +67,6 @@ the player said to the bandmate.
 | The app's log in `%LOCALAPPDATA%\CygnusX2\logs`, one file a run, with the devices, the engine and every change (see [the engine](engine.md#what-it-logs)) | built |
 | Audio metrics every 10 seconds: load, peak, overloads, xruns, recording and captured blocks lost | built |
 | Recording takes and bounces in the log | built |
+| The live view in the log: each launch when asked (`live/launch_asked`), and what each track plays when it changes (`live/track_plays`), since the audio thread cannot log the moment itself | built |
 | A test that playing allocates nothing on the audio thread | built |
 | Metrics through the agent port, and a log that the window shows | not built: they come with the port and the interface |

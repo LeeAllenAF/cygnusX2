@@ -93,8 +93,29 @@ struct Region
     bool operator==(const Region&) const = default;
 };
 
-// The unit of everything: an instrument or recordings, its grid, its strip, and its regions on the song's lane. Its clips
-// come later.
+// A row of the live view: the clips launched together.
+struct Scene
+{
+    std::uint64_t id = 0;
+    std::string name;
+
+    bool operator==(const Scene&) const = default;
+};
+
+// A loop or a phrase in a track's slot of the live view, in one scene's row. Its content is a region that starts at 0, held
+// to the same rules: notes on an instrument track, looping every `length` ticks; a stretch of a recording on an audio track,
+// looping by its length in time. The content's own id is 0: the clip's id names it.
+struct Clip
+{
+    std::uint64_t id = 0;
+    std::uint64_t scene = 0;
+    Region content;
+
+    bool operator==(const Clip&) const = default;
+};
+
+// The unit of everything: an instrument or recordings, its grid, its strip, its regions on the song's lane, and its clips
+// in the live view.
 struct Track
 {
     std::uint64_t id = 0;
@@ -112,6 +133,8 @@ struct Track
     int inputChannels = 2;
     bool armed = false;   // records when recording starts
     bool monitor = false; // an audio track plays its input through its grid while armed
+
+    std::vector<Clip> clips; // at most one in each scene, in the order of their ids
 
     bool operator==(const Track&) const = default;
 };
@@ -157,6 +180,8 @@ struct Project
     std::vector<Bus> busses; // in the order of the mixer
     Master master;
     std::vector<Recording> recordings; // the pool of audio
+    std::vector<Scene> scenes;         // the live view's rows, in order
+    Ticks launchQuantize = 4 * ticksPerQuarter; // a launch waits for the next multiple of this on the time line; 0 for at once
     std::uint64_t nextId = 1;          // only ever grows, so no id is used twice
 
     bool operator==(const Project&) const = default;
@@ -195,6 +220,19 @@ struct Project
 
     // Where a region ends on the song's time line. An audio region's end in ticks moves with the tempo.
     Ticks endOf(const Track& track, const Region& region) const;
+
+    Scene* scene(std::uint64_t id);
+    const Scene* scene(std::uint64_t id) const;
+
+    // A clip, the track it is on, and its place there.
+    struct ClipPlace
+    {
+        Track* track = nullptr;
+        std::size_t index = 0;
+        Clip& clip() const { return track->clips[index]; }
+    };
+    std::optional<ClipPlace> clip(std::uint64_t id);
+    std::optional<ClipPlace> clip(std::uint64_t id) const;
 };
 
 } // namespace cygnus

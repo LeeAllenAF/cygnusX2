@@ -10,8 +10,8 @@ alone. That is the idea here: you and the machine, making together what neither 
 
 **Being rebuilt for v1.0-beta.** CygnusX2 grew out of a workstation one musician built for a studio at home. It is now being
 rebuilt from the ground up as an open project. What is here so far plays and records: an engine with a transport, a click,
-grids for effects, regions of audio and of notes, recording from the interface and from the keys, bouncing a track to audio,
-and two test instruments to try it with. How to try it is in
+grids for effects, regions of audio and of notes, clips launched in scenes that take a track over until it goes back to the
+song, recording from the interface and from the keys, bouncing a track to audio, and two test instruments to try it with. How to try it is in
 [the manual](docs/using/README.md), which grows with the beta.
 
 The beta is for Windows. macOS and Linux come later, and anyone should be able to build it on all three.

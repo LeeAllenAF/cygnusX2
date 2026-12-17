@@ -23,6 +23,10 @@ std::vector<Ref> createdBy(const std::vector<Operation>& done)
             made.push_back(Ref::group(group->id));
         else if (const auto* bus = std::get_if<AddBus>(&operation))
             made.push_back(Ref::bus(bus->id));
+        else if (const auto* scene = std::get_if<AddScene>(&operation))
+            made.push_back(Ref::scene(scene->scene.id));
+        else if (const auto* clip = std::get_if<PutClip>(&operation))
+            made.push_back(Ref::clip(clip->clip.id));
     }
     return made;
 }

@@ -9,11 +9,36 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <tuple>
 #include <utility>
 
 namespace cygnus::engine {
+
+namespace {
+
+// What a track plays in the live view, as one number the audio thread can share: the song, a clip's id, or nothing.
+constexpr std::uint64_t playsSong = 0;
+constexpr std::uint64_t playsNothing = std::numeric_limits<std::uint64_t>::max();
+constexpr std::uint64_t nothingWaiting = playsNothing - 1;
+constexpr double atOnce = -std::numeric_limits<double>::infinity();
+
+// How near, in samples, a position must come to a sample to count as on it. A position summed block after block carries
+// rounding, and without this a note or a clip due exactly on a sample can land one early or one late.
+constexpr double nudge = 1e-6;
+
+} // namespace
+
+// What a track plays in the live view. The audio thread's alone: it outlasts plans, and moves to a track's new state.
+struct Live
+{
+    std::uint64_t now = playsSong;
+    std::uint64_t next = nothingWaiting; // a launch waiting
+    double at = 0.0;                     // where on the song's time line it happens
+    double origin = 0.0;                 // where the playing clip's start falls on the time line; it moves with every jump,
+                                         // so a clip plays on in its own time
+};
 
 // A track's instrument and grid, and what its fader last was: what outlasts a plan.
 struct TrackState
@@ -28,7 +53,10 @@ struct TrackState
     std::unique_ptr<Grid> grid;
     Buffer stereo;
     float lastLeft = 0.0f, lastRight = 0.0f;
-    std::array<bool, 128> sounding {}; // notes the track's regions started and have not ended
+    std::array<bool, 128> sounding {}; // notes the track's regions or clips started and have not ended
+    Live live;
+    std::atomic<std::uint64_t> shownNow { playsSong }, shownNext { nothingWaiting }; // live, after each block, for anyone
+    std::uint64_t loggedNow = playsSong;                                             // the message thread's: last logged
 };
 
 // A bus or the master: a stereo input, its grid, and what its fader last was.
@@ -70,6 +98,17 @@ struct SequenceEvent
     bool on = true;
 };
 
+// A clip, ready to play: notes from its start, looping every `length` ticks, or a stretch of a recording, looping every
+// `seconds` whatever the tempo.
+struct ClipPlay
+{
+    std::uint64_t id = 0, scene = 0;
+    Ticks length = 0;
+    std::vector<SequenceEvent> sequence; // in time order, each in [0, length)
+    AudioPlay audio;                     // starting at 0 seconds
+    double seconds = 0.0;
+};
+
 struct TrackPlan
 {
     std::uint64_t id = 0;
@@ -80,6 +119,7 @@ struct TrackPlan
     std::vector<Route> sends;
     std::vector<AudioPlay> audio;          // an audio track's regions
     std::vector<SequenceEvent> sequence;   // an instrument track's regions, as notes starting and ending, in time order
+    std::vector<ClipPlay> clips;           // its clips in the live view
     bool armed = false, monitor = false;
     int input = 0, inputChannels = 2;
     std::array<Note, 256> notes {};
@@ -108,6 +148,7 @@ struct Plan
     float masterGain = 1.0f;
     TempoMap tempos;
     MeterMap meters;
+    Ticks launchQuantize = 0;
 };
 
 namespace {
@@ -233,6 +274,49 @@ std::vector<SequenceEvent> sequenceOf(const Track& track)
     return events;
 }
 
+// A clip's notes as notes starting and ending, from its start. A note that lasts to the clip's end ends where the next time
+// round begins, at 0, before the notes that start there; in the first time round nothing is sounding there to end.
+std::vector<SequenceEvent> loopOf(const Region& content)
+{
+    std::vector<SequenceEvent> events;
+    for (const auto& note : content.notes)
+    {
+        const auto number = static_cast<std::uint8_t>(std::clamp(note.number, 0, 127));
+        const auto end = std::min(note.at + note.length, content.length);
+        events.push_back({ note.at, number, static_cast<float>(note.velocity), true });
+        events.push_back({ end == content.length ? 0 : end, number, 0.0f, false });
+    }
+    std::sort(events.begin(), events.end(), [](const SequenceEvent& a, const SequenceEvent& b) { return a.at != b.at ? a.at < b.at : !a.on && b.on; });
+    return events;
+}
+
+const ClipPlay* clipIn(const TrackPlan& track, std::uint64_t id)
+{
+    for (const auto& clip : track.clips)
+        if (clip.id == id)
+            return &clip;
+    return nullptr;
+}
+
+// The next multiple of the launch quantize on the time line, at or after `ticks`.
+double nextBoundary(double ticks, Ticks quantize)
+{
+    if (quantize <= 0)
+        return ticks;
+    const auto step = static_cast<double>(quantize);
+    return std::ceil(ticks / step) * step;
+}
+
+TrackPlay::What whatOf(std::uint64_t plays)
+{
+    return plays == playsSong ? TrackPlay::What::song : plays == playsNothing ? TrackPlay::What::stopped : TrackPlay::What::clip;
+}
+
+std::string playsText(std::uint64_t plays)
+{
+    return toText(whatOf(plays), plays);
+}
+
 void addScaled(const Buffer& from, Buffer& into, float gain, int samples)
 {
     for (int c = 0; c < 2; ++c)
@@ -244,8 +328,10 @@ void addScaled(const Buffer& from, Buffer& into, float gain, int samples)
     }
 }
 
-// Plays the part of an audio region that falls in a stretch, adding it into `into` from `offset`.
-void playRegion(const AudioPlay& play, double startSeconds, double deviceRate, Buffer& into, int offset, int samples)
+// Plays the part of an audio region that falls in a stretch starting at `startSeconds`, adding it into `into` from `offset`.
+// Only the stretch's samples from `begin` up to `end` are written: the rest belongs to what the track played before a
+// launch, or after it.
+void playRegion(const AudioPlay& play, double startSeconds, double deviceRate, Buffer& into, int offset, int samples, int begin, int end)
 {
     const auto& data = *play.data;
     const auto step = data.sampleRate / deviceRate; // the recording's frames for each sample played
@@ -253,8 +339,8 @@ void playRegion(const AudioPlay& play, double startSeconds, double deviceRate, B
     const auto frames = static_cast<double>(play.frames);
     if (first >= frames || first + samples * step <= 0.0)
         return;
-    const auto from = std::max(0, static_cast<int>(std::ceil(-first / step)));
-    const auto to = std::min(samples, static_cast<int>(std::ceil((frames - first) / step)));
+    const auto from = std::max(begin, static_cast<int>(std::ceil(-first / step - nudge)));
+    const auto to = std::min(end, static_cast<int>(std::ceil((frames - first) / step - nudge)));
     const auto last = static_cast<double>(play.offset + play.frames - 1);
     const auto stereo = data.channels.size() > 1;
     for (int i = from; i < to; ++i)
@@ -322,6 +408,17 @@ int Engine::Capture::read(float* into, int frames, int channels)
     return count;
 }
 
+std::string toText(TrackPlay::What what, std::uint64_t clip)
+{
+    switch (what)
+    {
+        case TrackPlay::What::song: return "song";
+        case TrackPlay::What::stopped: return "stopped";
+        case TrackPlay::What::clip: break;
+    }
+    return cygnus::toText(Ref::clip(clip));
+}
+
 Engine::Engine(bool offline) : offline_(offline) {}
 
 Engine::~Engine()
@@ -353,6 +450,8 @@ std::vector<std::string> Engine::update(const Project& project, const AudioLooku
     plan->maxBlock = maxBlock;
     plan->tempos = project.time.tempos;
     plan->meters = project.time.meters;
+    plan->launchQuantize = project.launchQuantize;
+    launchQuantize_ = project.launchQuantize;
 
     // Busses, each before those it feeds, keeping the states of those that stay.
     std::map<std::uint64_t, int> busPlace;
@@ -421,6 +520,26 @@ std::vector<std::string> Engine::update(const Project& project, const AudioLooku
                 placed.audio.push_back({ project.time.tempos.secondsAt(region.start), std::move(data), region.offset, region.frames, region.fadeIn,
                                          region.fadeOut, gainOf(region.gainDb), region.reversed });
             }
+        for (const auto& clip : track.clips)
+        {
+            const auto& content = clip.content;
+            ClipPlay play { clip.id, clip.scene, content.length, {}, {}, 0.0 };
+            if (track.kind == TrackKind::instrument)
+                play.sequence = loopOf(content);
+            else
+            {
+                auto data = audio ? audio(content.recording) : nullptr;
+                if (!data || data->channels.empty() || !(data->sampleRate > 0.0))
+                {
+                    problems.push_back(toText(Ref::clip(clip.id)) + " plays " + toText(Ref::recording(content.recording)) + ", whose audio is not loaded.");
+                    log::warn("engine", "audio_missing", { { "clip", toText(Ref::clip(clip.id)) }, { "recording", toText(Ref::recording(content.recording)) } });
+                    continue;
+                }
+                play.seconds = static_cast<double>(content.frames) / data->sampleRate;
+                play.audio = { 0.0, std::move(data), content.offset, content.frames, content.fadeIn, content.fadeOut, gainOf(content.gainDb), content.reversed };
+            }
+            placed.clips.push_back(std::move(play));
+        }
         plan->tracks.push_back(std::move(placed));
     }
 
@@ -456,10 +575,77 @@ void Engine::midiNote(std::uint64_t track, int number, float velocity, bool on)
     midi_.push({ Command::Kind::note, 0.0, 0.0, on, track, static_cast<std::uint8_t>(std::clamp(number, 0, 127)), std::clamp(velocity, 0.0f, 1.0f) });
 }
 
+void Engine::launchClip(std::uint64_t track, std::uint64_t clip)
+{
+    commands_.push({ Command::Kind::launch, 0.0, 0.0, false, track, 0, 0.0f, clip });
+    asked("clip", track, clip, 0);
+}
+
+void Engine::launchScene(std::uint64_t scene)
+{
+    commands_.push({ Command::Kind::scene, 0.0, 0.0, false, 0, 0, 0.0f, scene });
+    asked("scene", 0, 0, scene);
+}
+
+void Engine::stopClip(std::uint64_t track)
+{
+    commands_.push({ Command::Kind::launch, 0.0, 0.0, false, track, 0, 0.0f, playsNothing });
+    asked("stop", track, 0, 0);
+}
+
+void Engine::backToSong(std::uint64_t track)
+{
+    commands_.push({ Command::Kind::launch, 0.0, 0.0, false, track, 0, 0.0f, playsSong });
+    asked("song", track, 0, 0);
+}
+
+// The audio thread cannot log, so a launch is logged when it is asked for; what each track then plays is logged by tidy().
+void Engine::asked(const char* what, std::uint64_t track, std::uint64_t clip, std::uint64_t scene)
+{
+    if (offline_)
+        return;
+    std::vector<log::Field> fields { { "what", std::string { what } }, { "ticks", ticks_.load() }, { "quantize", static_cast<std::int64_t>(launchQuantize_) } };
+    if (track != 0)
+        fields.push_back({ "track", toText(Ref::track(track)) });
+    if (clip != 0)
+        fields.push_back({ "clip", toText(Ref::clip(clip)) });
+    if (scene != 0)
+        fields.push_back({ "scene", toText(Ref::scene(scene)) });
+    log::info("live", "launch_asked", std::move(fields));
+}
+
+TrackPlay Engine::plays(std::uint64_t track) const
+{
+    const auto found = tracks_.find(track);
+    if (found == tracks_.end())
+        return {};
+    const auto now = found->second->shownNow.load(std::memory_order_relaxed);
+    const auto next = found->second->shownNext.load(std::memory_order_relaxed);
+    TrackPlay play;
+    play.what = whatOf(now);
+    play.clip = play.what == TrackPlay::What::clip ? now : 0;
+    play.waiting = next != nothingWaiting;
+    if (play.waiting)
+    {
+        play.next = whatOf(next);
+        play.nextClip = play.next == TrackPlay::What::clip ? next : 0;
+    }
+    return play;
+}
+
 void Engine::tidy()
 {
     while (const auto plan = retired_.pop())
         delete *plan;
+
+    // What each track plays, in the log when it changes, so an agent can tell a launch happened and when.
+    if (!offline_)
+        for (auto& [id, state] : tracks_)
+            if (const auto now = state->shownNow.load(std::memory_order_relaxed); now != state->loggedNow)
+            {
+                state->loggedNow = now;
+                log::info("live", "track_plays", { { "track", toText(Ref::track(id)) }, { "plays", playsText(now) }, { "ticks", ticks_.load() } });
+            }
 }
 
 std::vector<RecordEvent> Engine::recordEvents()
@@ -493,8 +679,16 @@ void Engine::handle(const Command& command)
 {
     switch (command.kind)
     {
-        case Command::Kind::play: transport_.play(); break;
+        case Command::Kind::play: startPlaying(); break;
         case Command::Kind::stop:
+            // A launch still waiting happens now; launched clips start again from their starts when play does.
+            if (transport_.playing() && current_ != nullptr)
+                for (auto& track : current_->tracks)
+                    if (auto& live = track.state->live; live.next != nothingWaiting)
+                    {
+                        live.now = std::exchange(live.next, nothingWaiting);
+                        live.origin = transport_.position();
+                    }
             transport_.stop();
             recordWanted_ = false; // stopping ends a take
             break;
@@ -504,7 +698,20 @@ void Engine::handle(const Command& command)
         case Command::Kind::record:
             recordWanted_ = command.on;
             if (command.on)
-                transport_.play();
+                startPlaying();
+            break;
+        case Command::Kind::launch:
+            if (current_ != nullptr)
+                for (auto& track : current_->tracks)
+                    if (command.track == 0 || track.id == command.track)
+                        ask(track, command.target);
+            break;
+        case Command::Kind::scene:
+            if (current_ != nullptr)
+                for (auto& track : current_->tracks)
+                    for (const auto& clip : track.clips)
+                        if (clip.scene == command.target)
+                            ask(track, clip.id);
             break;
         case Command::Kind::note:
             if (current_ != nullptr)
@@ -518,6 +725,38 @@ void Engine::handle(const Command& command)
                     }
             break;
     }
+}
+
+void Engine::startPlaying()
+{
+    if (transport_.playing())
+        return;
+    transport_.play();
+    startedNow_ = true;
+    // Launched clips start again from their starts, where play starts.
+    if (current_ != nullptr)
+        for (auto& track : current_->tracks)
+            track.state->live.origin = transport_.position();
+}
+
+// A track asked to play a clip, the song (playsSong) or nothing (playsNothing): at the next boundary of the launch
+// quantize while playing; at once while stopped, when a launch also starts the transport.
+void Engine::ask(TrackPlan& track, std::uint64_t next)
+{
+    auto& live = track.state->live;
+    const auto launches = next != playsSong && next != playsNothing;
+    if (launches && clipIn(track, next) == nullptr)
+        return;
+    if (launches)
+        startPlaying();
+    if (!transport_.playing())
+    {
+        live.now = next;
+        live.next = nothingWaiting;
+        return;
+    }
+    live.next = next;
+    live.at = startedNow_ ? atOnce : nextBoundary(transport_.position(), current_->launchQuantize);
 }
 
 void Engine::startOrStopTake(int inputChannels)
@@ -547,12 +786,32 @@ void Engine::process(const float* const* inputs, int inputChannels, float* const
     if (next_.load(std::memory_order_acquire) != nullptr && !retired_.full())
         if (auto* incoming = next_.exchange(nullptr, std::memory_order_acq_rel))
         {
+            for (auto& track : incoming->tracks)
+            {
+                // A track given a new state, such as for a new instrument, plays on what it played.
+                if (current_ != nullptr)
+                    for (const auto& before : current_->tracks)
+                        if (before.id == track.id && before.state != track.state)
+                            track.state->live = before.state->live;
+                // A clip that has gone from the project stops waiting, or sends its track back to the song.
+                auto& live = track.state->live;
+                if (live.next != nothingWaiting && whatOf(live.next) == TrackPlay::What::clip && clipIn(track, live.next) == nullptr)
+                    live.next = nothingWaiting;
+                if (whatOf(live.now) == TrackPlay::What::clip && clipIn(track, live.now) == nullptr && live.next == nothingWaiting)
+                {
+                    live.next = playsSong;
+                    live.at = atOnce;
+                    if (!transport_.playing())
+                        live.now = std::exchange(live.next, nothingWaiting);
+                }
+            }
             if (current_ != nullptr)
                 retired_.push(current_);
             current_ = incoming;
             transport_.setSampleRate(current_->sampleRate);
         }
 
+    startedNow_ = false;
     while (const auto command = commands_.pop())
         handle(*command);
     while (const auto command = midi_.pop())
@@ -579,6 +838,12 @@ void Engine::process(const float* const* inputs, int inputChannels, float* const
         for (int offset = 0; offset < samples; offset += current_->maxBlock)
             render(inputs, inputChannels, outputs, outputChannels, offset, std::min(current_->maxBlock, samples - offset));
 
+    if (current_ != nullptr)
+        for (auto& track : current_->tracks)
+        {
+            track.state->shownNow.store(track.state->live.now, std::memory_order_relaxed);
+            track.state->shownNext.store(track.state->live.next, std::memory_order_relaxed);
+        }
     playing_.store(transport_.playing(), std::memory_order_relaxed);
     recording_.store(takeOpen_ || recordWanted_, std::memory_order_relaxed);
     ticks_.store(transport_.position(), std::memory_order_relaxed);
@@ -598,41 +863,124 @@ void Engine::render(const float* const* inputs, int inputChannels, float* const*
     std::array<Stretch, 16> stretches {};
     const auto stretchCount = transport_.advance(samples, plan.tempos, stretches);
 
-    // Notes the regions started end when the music jumps (a loop, a new position) or stops.
-    const auto release = [&](int at) {
-        for (auto& track : plan.tracks)
-            for (std::size_t number = 0; number < track.state->sounding.size(); ++number)
-                if (std::exchange(track.state->sounding[number], false))
-                    addNote(track, { at, static_cast<std::uint8_t>(number), 0.0f, false });
+    // Notes a track's regions or clips started end when the music stops, when what the track plays changes, and when the
+    // music jumps (a loop, a new position) on a track playing the song: a clip plays on in its own time.
+    const auto release = [&](TrackPlan& track, int at) {
+        for (std::size_t number = 0; number < track.state->sounding.size(); ++number)
+            if (std::exchange(track.state->sounding[number], false))
+                addNote(track, { at, static_cast<std::uint8_t>(number), 0.0f, false });
     };
     if (stretchCount == 0 && wasPlaying_)
-        release(0);
+        for (auto& track : plan.tracks)
+            release(track, 0);
 
-    // The regions' notes, on the samples where they fall; the click on every beat, the first of each bar higher.
+    // Audio tracks start each block empty; their regions or clips add into them, stretch by stretch.
+    for (auto& track : plan.tracks)
+        if (!track.state->instrument)
+            track.state->source.clear(samples);
+
+    // What each track plays, notes on the samples where they fall; the click on every beat, the first of each bar higher.
     std::array<std::pair<int, bool>, 32> clicks {};
     std::size_t clickCount = 0;
     for (std::size_t s = 0; s < stretchCount; ++s)
     {
         const auto& stretch = stretches[s];
-        if (lastTicks_ >= 0.0 && std::abs(stretch.from - lastTicks_) > 1e-6)
-            release(stretch.offset);
-        lastTicks_ = stretch.to;
+        const auto jumped = lastTicks_ >= 0.0 && std::abs(stretch.from - lastTicks_) > 1e-6;
         const auto perSample = (stretch.to - stretch.from) / stretch.samples;
-        const auto sampleOf = [&](double ticks) { return std::clamp(stretch.offset + static_cast<int>((ticks - stretch.from) / perSample), 0, samples - 1); };
+        // A note belongs to the stretch whose samples it lands on, so the stretch takes those from `edge` before its start
+        // to `edge` before its end.
+        const auto edge = nudge * perSample;
+        const auto sampleOf = [&](double ticks) {
+            return std::clamp(stretch.offset + static_cast<int>(std::floor((ticks - stretch.from) / perSample + nudge)), 0, samples - 1);
+        };
+        // The stretch's own samples, from 0, up to where the time line reaches `ticks`.
+        const auto indexOf = [&](double ticks) {
+            return ticks >= stretch.to ? stretch.samples : std::clamp(static_cast<int>(std::floor((ticks - stretch.from) / perSample + nudge)), 0, stretch.samples);
+        };
+        const auto startSeconds = secondsAt(plan.tempos, stretch.from);
+
+        // The notes or audio a track plays from `from` to `to` on the time line, inside this stretch.
+        const auto playPart = [&](TrackPlan& track, double from, double to) {
+            const auto& live = track.state->live;
+            if (to <= from || live.now == playsNothing)
+                return;
+            const auto* clip = live.now == playsSong ? nullptr : clipIn(track, live.now);
+            if (live.now != playsSong && clip == nullptr)
+                return;
+            const auto note = [&](const SequenceEvent& event, double at) {
+                auto& sounding = track.state->sounding[event.number];
+                if (!event.on && !sounding)
+                    return;
+                sounding = event.on;
+                addNote(track, { sampleOf(at), event.number, event.velocity, event.on });
+            };
+            const auto begin = indexOf(from), end = indexOf(to);
+            const auto low = from - edge, high = to - edge; // the notes that land here
+
+            if (clip == nullptr && track.state->kind == TrackKind::instrument)
+            {
+                const auto first = std::lower_bound(track.sequence.begin(), track.sequence.end(), low,
+                                                    [](const SequenceEvent& event, double at) { return static_cast<double>(event.at) < at; });
+                for (auto event = first; event != track.sequence.end() && static_cast<double>(event->at) < high; ++event)
+                    note(*event, static_cast<double>(event->at));
+            }
+            else if (clip == nullptr)
+            {
+                for (const auto& play : track.audio)
+                    playRegion(play, startSeconds, plan.sampleRate, track.state->source, stretch.offset, stretch.samples, begin, end);
+            }
+            else if (track.state->kind == TrackKind::instrument)
+            {
+                // Each time round the loop, from where it begins on the time line: whole ticks, so its notes land on the
+                // same samples a region's would.
+                const auto length = static_cast<double>(clip->length);
+                const auto into = std::max(0.0, low - live.origin), until = high - live.origin;
+                for (auto lap = std::floor(into / length); lap * length < until; lap += 1.0)
+                {
+                    const auto starts = live.origin + lap * length;
+                    const auto lapLow = std::max(0.0, into - lap * length), lapHigh = std::min(length, until - lap * length);
+                    const auto first = std::lower_bound(clip->sequence.begin(), clip->sequence.end(), lapLow,
+                                                        [](const SequenceEvent& event, double at) { return static_cast<double>(event.at) < at; });
+                    for (auto event = first; event != clip->sequence.end() && static_cast<double>(event->at) < lapHigh; ++event)
+                        note(*event, starts + static_cast<double>(event->at));
+                }
+            }
+            else
+            {
+                // An audio clip loops by its length in time, whatever the tempo.
+                const auto into = startSeconds - secondsAt(plan.tempos, live.origin); // seconds into the clip where the stretch starts
+                const auto since = std::max(0.0, into + begin / plan.sampleRate), until = into + end / plan.sampleRate;
+                for (auto lap = std::floor(since / clip->seconds); lap * clip->seconds < until; lap += 1.0)
+                    playRegion(clip->audio, into - lap * clip->seconds, plan.sampleRate, track.state->source, stretch.offset, stretch.samples, begin, end);
+            }
+        };
 
         for (auto& track : plan.tracks)
         {
-            const auto first = std::lower_bound(track.sequence.begin(), track.sequence.end(), stretch.from,
-                                                [](const SequenceEvent& event, double at) { return static_cast<double>(event.at) < at; });
-            for (auto event = first; event != track.sequence.end() && static_cast<double>(event->at) < stretch.to; ++event)
+            auto& live = track.state->live;
+            if (jumped)
             {
-                auto& sounding = track.state->sounding[event->number];
-                if (!event->on && !sounding)
-                    continue;
-                sounding = event->on;
-                addNote(track, { sampleOf(static_cast<double>(event->at)), event->number, event->velocity, event->on });
+                if (live.now == playsSong)
+                    release(track, stretch.offset);
+                live.origin += stretch.from - lastTicks_;
+                if (live.next != nothingWaiting)
+                    live.at = atOnce; // a launch waiting happens at the jump, so a loop shorter than the quantize cannot hold it back
             }
+            auto from = stretch.from;
+            if (live.next != nothingWaiting && live.at < stretch.to - edge)
+            {
+                // A launch: what the track played until its moment, its notes ended there, then what it plays now. A
+                // moment on the bar stays exactly there, so the clip's notes land where a region's on that bar would.
+                const auto at = live.at < stretch.from - edge ? stretch.from : live.at;
+                playPart(track, from, at);
+                release(track, sampleOf(at));
+                live.now = std::exchange(live.next, nothingWaiting);
+                live.origin = at;
+                from = at;
+            }
+            playPart(track, from, stretch.to);
         }
+        lastTicks_ = stretch.to;
 
         if (click_.on)
         {
@@ -689,14 +1037,8 @@ void Engine::render(const float* const* inputs, int inputChannels, float* const*
         }
         else
         {
-            state.source.clear(samples);
-            for (std::size_t s = 0; s < stretchCount; ++s)
-            {
-                const auto startSeconds = secondsAt(plan.tempos, stretches[s].from);
-                for (const auto& play : track.audio)
-                    playRegion(play, startSeconds, plan.sampleRate, state.source, stretches[s].offset, stretches[s].samples);
-            }
-            // An armed audio track that monitors plays its input, mono to both sides.
+            // Its regions or clips are in its source already. An armed audio track that monitors plays its input, mono to
+            // both sides.
             if (track.armed && track.monitor && state.kind == TrackKind::audio)
                 for (int c = 0; c < 2; ++c)
                 {
