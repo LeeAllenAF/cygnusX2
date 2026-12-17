@@ -30,6 +30,8 @@ include(cmake/Juce.cmake)
 
 add_subdirectory(src/core)
 add_subdirectory(src/files)
+add_subdirectory(src/engine)
+add_subdirectory(src/io)
 add_subdirectory(src/app)
 if(CYGNUS_TESTS)
     add_subdirectory(tests)

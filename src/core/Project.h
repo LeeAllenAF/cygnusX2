@@ -53,6 +53,7 @@ struct Track
     std::uint64_t id = 0;
     TrackKind kind = TrackKind::instrument;
     std::string name;
+    std::string instrument;   // the instrument that plays its notes, such as "test-synth"; empty for none
     std::uint32_t colour = 0; // 0xRRGGBB
     std::uint64_t group = 0;  // the group it is filed in, or 0
     Strip strip;

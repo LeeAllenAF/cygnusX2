@@ -1,14 +1,16 @@
 #pragma once
 
+#include "app/Studio.h"
+
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace cygnus {
 
-// The app's one window. For now it shows only the name and the version.
+// The app's one window. Until the interface is designed, it shows what the engine is doing and plays from the keyboard.
 class MainWindow final : public juce::DocumentWindow
 {
 public:
-    explicit MainWindow(const juce::String& name);
+    MainWindow(const juce::String& name, Studio& studio);
 
     void closeButtonPressed() override;
 

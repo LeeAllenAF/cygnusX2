@@ -84,6 +84,16 @@ TEST_CASE("Set checks the property and its value, and keeps the property's type"
     CHECK(std::get<Set>(result.done).value == Value { -6.0 });
 }
 
+TEST_CASE("A track names its instrument by an id the engine knows", "[operations]")
+{
+    Project project;
+    must(project, AddTrack { 0, TrackKind::instrument, -1, "Lead", "test-synth" });
+    CHECK(project.tracks[0].instrument == "test-synth");
+    CHECK(refusal(project, Set { Ref::track(1), "instrument", std::string { "Test Synth!" } }) == "bad-value");
+    must(project, Set { Ref::track(1), "instrument", std::string {} });
+    CHECK(project.tracks[0].instrument.empty());
+}
+
 TEST_CASE("Taking a group away moves what was in it up, and undo files it back", "[operations]")
 {
     Project project;

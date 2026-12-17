@@ -225,6 +225,7 @@ juce::var trackJson(const Track& track)
         .set("id", refText(Ref::track(track.id)))
         .set("kind", text(nameOf(track.kind)))
         .set("name", text(track.name))
+        .set("instrument", text(track.instrument))
         .set("colour", whole(track.colour))
         .set("group", idOrNull(Kind::group, track.group))
         .set("strip", stripJson(track.strip));
@@ -236,6 +237,7 @@ Track readTrack(const juce::var& object)
     track.id = readId(object, "id", Kind::track);
     track.kind = readTrackKind(object);
     track.name = readText(object, "name");
+    track.instrument = readTextOr(object, "instrument", {}); // added after version 1 was first written: missing means none
     track.colour = static_cast<std::uint32_t>(readWhole(object, "colour") & 0xFFFFFF);
     track.group = readIdOrNone(object, "group", Kind::group);
     track.strip = readStrip(need(object, "strip"));
@@ -376,7 +378,12 @@ struct OperationWriter
 {
     juce::var operator()(const AddTrack& op) const
     {
-        return named(op).set("id", idOrNull(Kind::track, op.id)).set("kind", text(nameOf(op.kind))).set("index", op.index).set("name", text(op.name));
+        return named(op)
+            .set("id", idOrNull(Kind::track, op.id))
+            .set("kind", text(nameOf(op.kind)))
+            .set("index", op.index)
+            .set("name", text(op.name))
+            .set("instrument", text(op.instrument));
     }
     juce::var operator()(const RemoveTrack& op) const { return named(op).set("id", refText(Ref::track(op.id))); }
     juce::var operator()(const RestoreTrack& op) const { return named(op).set("track", trackJson(op.track)).set("index", op.index); }
@@ -428,7 +435,8 @@ Operation readOperation(const juce::var& json)
         bad("An operation is a JSON object.");
     const auto name = readText(json, "op");
     if (name == "add-track")
-        return AddTrack { readIdOrNone(json, "id", Kind::track), readTrackKind(json), readIndexOr(json, "index", -1), readTextOr(json, "name", {}) };
+        return AddTrack { readIdOrNone(json, "id", Kind::track), readTrackKind(json), readIndexOr(json, "index", -1), readTextOr(json, "name", {}),
+                          readTextOr(json, "instrument", {}) };
     if (name == "remove-track")
         return RemoveTrack { readId(json, "id", Kind::track) };
     if (name == "restore-track")

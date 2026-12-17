@@ -18,8 +18,9 @@ struct AddTrack
 {
     std::uint64_t id = 0; // 0 for a new one; given when redone or replayed
     TrackKind kind = TrackKind::instrument;
-    int index = -1;   // its place in the track list; -1 for the end
-    std::string name; // empty for one chosen from its kind
+    int index = -1;         // its place in the track list; -1 for the end
+    std::string name;       // empty for one chosen from its kind
+    std::string instrument; // such as "test-synth"; empty for none
 };
 
 struct RemoveTrack

@@ -19,7 +19,7 @@ struct TemporaryFolder
 Project fullProject(History& history)
 {
     history.apply({ AddGroup { 0, "Drums", 0 },                                  // group:1
-                    AddTrack { 0, TrackKind::instrument, -1, "Kick" },           // track:2
+                    AddTrack { 0, TrackKind::instrument, -1, "Kick", "test-kit" }, // track:2
                     AddTrack { 0, TrackKind::audio, -1, "Vocal \"take 2\"" },    // track:3
                     AddBus { 0, -1, "Reverb" },                                  // bus:4
                     AddBus { 0, -1, "Drum bus" } },                              // bus:5
@@ -105,7 +105,7 @@ TEST_CASE("Every operation is written and read back the same", "[files]")
     bus.name = "Echo";
 
     const std::vector<Operation> operations {
-        AddTrack { 0, TrackKind::audio, 2, "Vox" }, RemoveTrack { 7 }, RestoreTrack { track, 1 }, MoveTrack { 7, 0 },
+        AddTrack { 0, TrackKind::audio, 2, "Vox", "test-synth" }, RemoveTrack { 7 }, RestoreTrack { track, 1 }, MoveTrack { 7, 0 },
         AddGroup { 8, "Keys", 0 }, RemoveGroup { 8 }, RestoreGroup { group, 0 }, AddBus { 9, -1, "Echo" }, RemoveBus { 9 },
         RestoreBus { bus, 0 }, Set { Ref::track(7), "name", std::string { "Lead 2" } }, Set { Ref::master(), "level", -1.5 },
         Set { Ref::group(8), "folded", true }, Set { Ref::track(7), "colour", std::int64_t { 0x123456 } },

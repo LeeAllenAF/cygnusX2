@@ -67,6 +67,16 @@ std::optional<Error> checkName(const std::string& name)
     return std::nullopt;
 }
 
+// An instrument is named by an id of lower-case letters, digits and dashes. Which ids exist is the engine's to know: an
+// unknown one plays nothing, and the engine says so in the log.
+std::optional<Error> checkInstrument(const std::string& id)
+{
+    const auto fits = std::all_of(id.begin(), id.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; });
+    if (id.size() > 64 || !fits)
+        return error("bad-value", "An instrument is named by up to 64 lower-case letters, digits and dashes, such as \"test-synth\".");
+    return std::nullopt;
+}
+
 std::optional<Error> checkLevel(double levelDb)
 {
     if (levelDb < silentDb || levelDb > loudestDb)
@@ -215,6 +225,16 @@ std::optional<Error> setProperty(Project& project, Ref target, const std::string
                 return colour(track.colour);
             if (name == "group")
                 return groupId(track.group, 0);
+            if (name == "instrument")
+            {
+                const auto* given = std::get_if<std::string>(&value);
+                if (given == nullptr)
+                    return wrongType("an instrument's id, or \"\" for none");
+                if (auto problem = checkInstrument(*given))
+                    return problem;
+                track.instrument = *given;
+                return std::nullopt;
+            }
             return strip(track.strip);
         }
         case Kind::bus:
@@ -262,11 +282,14 @@ struct Applier
         }
         else if (auto problem = checkName(done.name))
             return { {}, {}, problem };
+        if (auto problem = checkInstrument(done.instrument))
+            return { {}, {}, problem };
 
         Track track;
         track.id = done.id;
         track.kind = done.kind;
         track.name = done.name;
+        track.instrument = done.instrument;
         track.colour = palette[done.id % palette.size()];
         project.tracks.insert(project.tracks.begin() + done.index, std::move(track));
         project.nextId = std::max(project.nextId, done.id + 1);
@@ -598,6 +621,7 @@ const std::vector<PropertyRule>& propertyRules()
         { Kind::track, "name", "text", "Its name, 1 to 200 characters" },
         { Kind::track, "colour", "colour", "Its colour, 0xRRGGBB" },
         { Kind::track, "group", "id", "The group it is filed in, or 0" },
+        { Kind::track, "instrument", "text", "The instrument that plays its notes, such as \"test-synth\"; \"\" for none" },
         { Kind::track, "level", "number", "Its level in dB: -120, silence, to +6" },
         { Kind::track, "pan", "number", "Its pan: -1, left, to 1, right" },
         { Kind::track, "mute", "flag", "Whether it is muted" },
@@ -645,6 +669,8 @@ std::optional<Value> property(const Project& project, Ref target, std::string_vi
                     return Value { static_cast<std::int64_t>(track->colour) };
                 if (name == "group")
                     return Value { static_cast<std::int64_t>(track->group) };
+                if (name == "instrument")
+                    return Value { track->instrument };
                 return strip(track->strip);
             }
             return std::nullopt;

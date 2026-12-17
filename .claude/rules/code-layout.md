@@ -14,8 +14,10 @@ updated: 2026-12-17
 |---|---|---|
 | `src/core` | plain C++20: the project model, time, operations and undo, the log, the version, and later the code that makes sound. See [the core model](core-model.md) | the standard library only. It does not link JUCE, so a JUCE include there does not compile |
 | `src/files` | projects on disk: JSON, the project folder, the journal | core and JUCE |
-| `src/app` | the JUCE app: `Main.cpp` and `MainWindow` | core and JUCE |
-| `tests` | Catch2 tests of the core and of projects on disk | core, files and Catch2 |
+| `src/engine` | plays a project: plans, the transport and click, grids, instruments, mixing. See [the engine](engine.md) | core; no JUCE |
+| `src/io` | the audio interface and MIDI inputs | engine and JUCE |
+| `src/app` | the JUCE app: `Main.cpp`, the `Studio` it plays, and `MainWindow` | everything above |
+| `tests` | Catch2 tests of the core, the engine and projects on disk | core, engine, files and Catch2 |
 
 More layers come as the design settles. Each gets a row here, and a check if the line between them matters.
 

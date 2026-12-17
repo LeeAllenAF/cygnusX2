@@ -26,7 +26,7 @@ Each document also loads by itself when you work on the files it explains.
 | When you | Read |
 |---|---|
 | build, test, or change the build | [building](.claude/rules/building.md) |
-| change or add code | [code layout](.claude/rules/code-layout.md), [the core model](.claude/rules/core-model.md), [logging and telemetry](.claude/rules/logging-and-telemetry.md) |
+| change or add code | [code layout](.claude/rules/code-layout.md), [the core model](.claude/rules/core-model.md), [the engine](.claude/rules/engine.md), [logging and telemetry](.claude/rules/logging-and-telemetry.md) |
 | make or remove a worktree, or end any task | [worktrees](.claude/rules/worktrees.md) |
 | finish a change, or open a pull request | [pull requests](.claude/rules/pull-requests.md) |
 | write or change anything in `.claude/` | [the documents](.claude/rules/agent-docs.md) |

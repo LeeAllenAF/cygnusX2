@@ -45,7 +45,7 @@ build or the app. It works from the lessons, the telemetry in `build/telemetry/`
 
 | File | For |
 |---|---|
-| `README.md` | players: what CygnusX2 is, and how to build it |
+| `README.md` | players: what CygnusX2 is, how to build it, and the way into the manual in `docs/using/` |
 | `CONTRIBUTING.md` | every contributor: the rules that always hold, working with agents |
 | `SECURITY.md`, `CODE_OF_CONDUCT.md` | reporting problems privately, and how people treat each other |
 | `LICENSE` | AGPL-3.0, which every contribution is under |

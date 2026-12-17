@@ -18,7 +18,7 @@ Step 1 of [the core proposal](../proposals/core.md), built on 2026-12-17. It mak
 |---|---|
 | `src/core/Id.h` | `Ref`: a kind and an id. Written as text, `"track:12"`, `"bus:3"`, `"master"`, `"project"`. One counter (`Project::nextId`) hands out ids for every kind; an id is never reused |
 | `src/core/Time.h` | `Ticks`, 960 a quarter note. `MeterMap` (changes at bars), `TempoMap` and `KeyMap` (changes at ticks), each a `Changes` list that always has a change at 0. `BarBeat`, counted from 0. The 18 scales of Junk Synth, saved by id (`"dorian"`) |
-| `src/core/Project.h` | `Project`: tracks (`instrument` or `audio`) in track-list order, groups (organising only), busses in mixer order, the master. `Strip` and `Send` are what tracks and busses share in the mixer |
+| `src/core/Project.h` | `Project`: tracks (`instrument` or `audio`, each naming its instrument by id, such as `"test-synth"`) in track-list order, groups (organising only), busses in mixer order, the master. `Strip` and `Send` are what tracks and busses share in the mixer |
 | `src/core/Operation.h` | The 20 operations, and `applyTo(project, operation)`: it applies one, or refuses it and changes nothing. It returns the operation as done (new ids filled in) and the operations that undo it. `propertyRules()` lists what `Set` can change |
 | `src/core/History.h` | The one way a project changes: `apply` (several operations, all or nothing), gestures that join one step, `undo`, `redo`, an agent's `beginTurn`/`endTurn`, `takeBack` of one author's latest step or turn, and listeners told every `Change` |
 | `src/core/Log.h` | The structured log: `log::info(area, event, fields)`, JSON lines, `MemorySink` for tests, `FileSink` that keeps its folder small |
@@ -41,7 +41,8 @@ Saving lives in `src/files`, not in the core as the proposal had it: the core us
     `empty`;
   - from `src/files`: `bad-file`, `newer`, `not-found`, `could-not-write`, `bad-journal`.
 - **What is saved**: `project.json` says `"format": "cygnusx2-project"` and `"version": 1`. Ids and scales are saved as text.
-  A change to what is saved raises the version, and the reader keeps reading every older one.
+  A change to what is saved raises the version, and the reader keeps reading every older one. A field added with a default
+  that means "as before", such as a track's `instrument`, needs no new version: the reader takes it as optional.
 - **The core uses no JUCE.** It does not link it, so an include fails. `src/files` may.
 - **Never call `History` or the log from the audio thread.**
 - **Not `apply`:** the free function is `applyTo`. An `Operation` is a `std::variant`, so a call to `apply` also finds

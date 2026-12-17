@@ -19,7 +19,7 @@ is for developers and lives elsewhere.
 | Section | What it holds | State |
 |---|---|---|
 | [hardware](hardware/README.md) | Working alone or with MIDI gear, describing your rig, and one page per device | started: five devices |
-| `using` | The manual: each page and feature of the app | comes with the features |
+| [using](using/README.md) | The manual: each page and feature of the app | started: trying the early app |
 | `theory` | Scales, chords, harmony, rhythm and meter | planned |
 | `writing` | Composing, arranging, song forms, lyrics | planned |
 | `sound-design` | Synthesis, sampling, building sounds | planned |
