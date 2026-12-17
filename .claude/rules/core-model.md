@@ -1,0 +1,66 @@
+---
+name: core-model
+description: The application core as built - ids, time maps, the project model, operations, undo and agents' turns, the structured log, and projects on disk - with the rules for changing them. Read before changing anything in src/core or src/files, or any code that changes a project.
+context: development
+paths:
+  - "src/core/**"
+  - "src/files/**"
+updated: 2026-12-17
+---
+
+# The core model
+
+Step 1 of [the core proposal](../proposals/core.md), built on 2026-12-17. It makes no sound yet, and is tested without one.
+
+## The parts
+
+| File | What |
+|---|---|
+| `src/core/Id.h` | `Ref`: a kind and an id. Written as text, `"track:12"`, `"bus:3"`, `"master"`, `"project"`. One counter (`Project::nextId`) hands out ids for every kind; an id is never reused |
+| `src/core/Time.h` | `Ticks`, 960 a quarter note. `MeterMap` (changes at bars), `TempoMap` and `KeyMap` (changes at ticks), each a `Changes` list that always has a change at 0. `BarBeat`, counted from 0. The 18 scales of Junk Synth, saved by id (`"dorian"`) |
+| `src/core/Project.h` | `Project`: tracks (`instrument` or `audio`) in track-list order, groups (organising only), busses in mixer order, the master. `Strip` and `Send` are what tracks and busses share in the mixer |
+| `src/core/Operation.h` | The 20 operations, and `applyTo(project, operation)`: it applies one, or refuses it and changes nothing. It returns the operation as done (new ids filled in) and the operations that undo it. `propertyRules()` lists what `Set` can change |
+| `src/core/History.h` | The one way a project changes: `apply` (several operations, all or nothing), gestures that join one step, `undo`, `redo`, an agent's `beginTurn`/`endTurn`, `takeBack` of one author's latest step or turn, and listeners told every `Change` |
+| `src/core/Log.h` | The structured log: `log::info(area, event, fields)`, JSON lines, `MemorySink` for tests, `FileSink` that keeps its folder small |
+| `src/files/ProjectFiles.h` | Projects on disk, with JUCE's JSON: `save` and `open` a project folder (`project.json`, `journal.jsonl`, `audio/`), and the `Journal` that writes every change as it happens |
+
+Saving lives in `src/files`, not in the core as the proposal had it: the core uses no JUCE and has no JSON reader of its own.
+
+## Rules for changing it
+
+- **A project changes only through operations, applied by a `History`.** Nothing else writes to a `Project`, except reading
+  one from a file. That is what makes every change undoable, logged, journalled and visible to agents.
+- **Refuse, never clamp.** A value out of range is refused with a reason, and nothing changes.
+- **A new operation** goes at the end of the `Operation` variant and of `operationNames`, with a name that never changes:
+  journals and agents use it. Its `Applier` case checks everything before changing anything, and returns what was done and
+  how to undo it. Add it to the JSON writer and reader in `src/files/ProjectJson.cpp`, and to the round-trip test.
+- **A new property** goes into `propertyRules()`, `property()` and `setProperty()`, with a test.
+- **Error codes are stable words**, which programs and agents test for:
+  - from `applyTo`: `not-found`, `exists`, `bad-value`, `out-of-range`, `unknown-property`, `would-loop`, `not-allowed`;
+  - from `History`: `changed-since`, `turn-open`, `no-turn`, `nothing-to-undo`, `nothing-to-redo`, `nothing-to-take-back`,
+    `empty`;
+  - from `src/files`: `bad-file`, `newer`, `not-found`, `could-not-write`, `bad-journal`.
+- **What is saved**: `project.json` says `"format": "cygnusx2-project"` and `"version": 1`. Ids and scales are saved as text.
+  A change to what is saved raises the version, and the reader keeps reading every older one.
+- **The core uses no JUCE.** It does not link it, so an include fails. `src/files` may.
+- **Never call `History` or the log from the audio thread.**
+- **Not `apply`:** the free function is `applyTo`. An `Operation` is a `std::variant`, so a call to `apply` also finds
+  `std::apply`, and can pick it.
+
+## What it logs
+
+| Area | Event | When | Fields |
+|---|---|---|---|
+| `edit` | `applied` | a change; at debug when it joins a gesture's step | author, label, operations, revision |
+| `edit` | `refused` | a change refused | author, label, code, message |
+| `edit` | `undone`, `redone` | | author, label, revision |
+| `edit` | `taken_back` | an author's step or turn taken back | whose, asking, label, operations, kept, revision |
+| `edit` | `turn_began`, `turn_ended` | | author, label, turn |
+| `files` | `saved`, `opened`, `save_failed`, `open_failed`, `journal_stopped`, `journal_failed` | | folder, and counts or the reason |
+
+## Not yet
+
+- Clips, regions, scenes, instruments and grids.
+- The app uses none of this yet: it installs no log sink, and opens no project. That comes with step 2.
+- `takeBack` keeps properties others set since, but refuses when a later change of structure stands in its way.
+- The journal writes one line a change, so a turned knob writes many. Buffering waits until telemetry shows it matters.

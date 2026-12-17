@@ -62,4 +62,6 @@ the player said to the bandmate.
 |---|---|
 | Build telemetry: `build/telemetry/builds.jsonl`, one line per run of `scripts/build.py`: preset, seconds per step, the result, which tests failed, the commit, whether in a worktree | built |
 | Worktree telemetry: `build/telemetry/worktrees.jsonl`, one line per worktree made or removed, with the disk it freed | built |
-| The app's log, its metrics, and a log that tests can read | **not built.** It comes before the first code that makes sound |
+| The log itself, `src/core/Log.h`: JSON lines, a sink in memory that tests read, and a file sink that keeps its folder to the limits above | built |
+| What the core logs: every change, refusal, undo and turn, and saving and opening (see [the core model](core-model.md#what-it-logs)) | built |
+| The app writing its log to `%LOCALAPPDATA%\CygnusX2\logs`, and its metrics | **not built.** It comes with step 2, before the first code that makes sound |

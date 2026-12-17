@@ -1,6 +1,13 @@
-# Tests of the core. They open no audio device, MIDI port or window (see CONTRIBUTING.md).
-add_executable(cygnus_tests test_version.cpp)
-target_link_libraries(cygnus_tests PRIVATE cygnus_core Catch2::Catch2WithMain)
+# Tests of the core and of projects on disk. They open no audio device, MIDI port or window, and write only to temporary
+# folders (see CONTRIBUTING.md).
+add_executable(cygnus_tests
+    test_history.cpp
+    test_log.cpp
+    test_operations.cpp
+    test_project_files.cpp
+    test_time.cpp
+    test_version.cpp)
+target_link_libraries(cygnus_tests PRIVATE cygnus_core cygnus_files Catch2::Catch2WithMain)
 target_compile_definitions(cygnus_tests PRIVATE CYGNUS_EXPECTED_VERSION="${PROJECT_VERSION}")
 cygnus_strict(cygnus_tests)
 

@@ -1,0 +1,157 @@
+#include "files/ProjectFiles.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+using namespace cygnus;
+
+namespace {
+
+const Author person = Author::person();
+
+// A project folder under the system's temporary folder, gone when the test ends.
+struct TemporaryFolder
+{
+    juce::File folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("cygnus-project-test", "");
+    ~TemporaryFolder() { folder.deleteRecursively(); }
+};
+
+// A project with something of everything in it.
+Project fullProject(History& history)
+{
+    history.apply({ AddGroup { 0, "Drums", 0 },                                  // group:1
+                    AddTrack { 0, TrackKind::instrument, -1, "Kick" },           // track:2
+                    AddTrack { 0, TrackKind::audio, -1, "Vocal \"take 2\"" },    // track:3
+                    AddBus { 0, -1, "Reverb" },                                  // bus:4
+                    AddBus { 0, -1, "Drum bus" } },                              // bus:5
+                  person, "Set up");
+    history.apply({ Set { Ref::track(2), "group", std::int64_t { 1 } },
+                    Set { Ref::track(2), "level", -4.5 },
+                    Set { Ref::track(3), "pan", -0.25 },
+                    Set { Ref::track(3), "mute", true },
+                    Set { Ref::group(1), "folded", true },
+                    SetOutput { Ref::track(2), Ref::bus(5) },
+                    SetSend { Ref::track(3), 4, -9.0, true },
+                    SetSend { Ref::bus(5), 4, -12.0, false },
+                    SetMeter { 8, Meter { 7, 8 } },
+                    SetTempo { 7680, 96.5 },
+                    SetKey { 0, Key { 2, *scaleCalled("dorian") } },
+                    Set { Ref::project(), "name", std::string { "Night drive" } } },
+                  person, "Shape it");
+    return history.project();
+}
+
+std::string written(const Operation& operation)
+{
+    return juce::JSON::toString(files::toJson(operation), true).toStdString();
+}
+
+} // namespace
+
+TEST_CASE("A project saved and opened again is the same project", "[files]")
+{
+    TemporaryFolder temporary;
+    Project project;
+    History history { project };
+    const auto made = fullProject(history);
+
+    REQUIRE_FALSE(files::save(project, temporary.folder));
+    CHECK(temporary.folder.getChildFile("project.json").existsAsFile());
+    CHECK(temporary.folder.getChildFile("audio").isDirectory());
+
+    const auto opened = files::open(temporary.folder);
+    REQUIRE(std::holds_alternative<files::Opened>(opened));
+    CHECK(std::get<files::Opened>(opened).project == made);
+    CHECK(std::get<files::Opened>(opened).replayed == 0);
+}
+
+TEST_CASE("Changes since the last save come back from the journal after a crash", "[files]")
+{
+    TemporaryFolder temporary;
+    Project project;
+    History history { project };
+    files::Journal journal { temporary.folder };
+    history.listen([&](const Change& change) { journal.record(change); });
+
+    fullProject(history);
+    REQUIRE_FALSE(files::save(project, temporary.folder));
+    CHECK_FALSE(temporary.folder.getChildFile("journal.jsonl").existsAsFile()); // saving empties it
+
+    history.apply({ AddTrack { 0, TrackKind::instrument, 0, "Bass" } }, person, "Add bass");
+    history.apply({ RemoveBus { 4 } }, person, "No reverb");
+    history.undo();
+    history.apply({ Set { Ref::track(2), "level", -1.0 } }, person, "Level", "knob");
+    history.apply({ Set { Ref::track(2), "level", -2.0 } }, person, "Level", "knob");
+    // ...and the app stops here without saving.
+
+    const auto opened = files::open(temporary.folder);
+    REQUIRE(std::holds_alternative<files::Opened>(opened));
+    const auto& recovered = std::get<files::Opened>(opened);
+    CHECK(recovered.replayed == 5);
+    CHECK_FALSE(recovered.journalProblem);
+    CHECK(recovered.project == project);
+}
+
+TEST_CASE("Every operation is written and read back the same", "[files]")
+{
+    Track track;
+    track.id = 7;
+    track.name = "Lead";
+    track.strip.sends.push_back({ 4, -6.0, true });
+    Group group;
+    group.id = 8;
+    group.name = "Keys";
+    Bus bus;
+    bus.id = 9;
+    bus.name = "Echo";
+
+    const std::vector<Operation> operations {
+        AddTrack { 0, TrackKind::audio, 2, "Vox" }, RemoveTrack { 7 }, RestoreTrack { track, 1 }, MoveTrack { 7, 0 },
+        AddGroup { 8, "Keys", 0 }, RemoveGroup { 8 }, RestoreGroup { group, 0 }, AddBus { 9, -1, "Echo" }, RemoveBus { 9 },
+        RestoreBus { bus, 0 }, Set { Ref::track(7), "name", std::string { "Lead 2" } }, Set { Ref::master(), "level", -1.5 },
+        Set { Ref::group(8), "folded", true }, Set { Ref::track(7), "colour", std::int64_t { 0x123456 } },
+        SetOutput { Ref::track(7), Ref::bus(9) }, SetSend { Ref::bus(9), 4, -3.0, false }, RemoveSend { Ref::track(7), 4 },
+        SetMeter { 4, Meter { 5, 4 } }, RemoveMeter { 4 }, SetTempo { 960, 140.0 }, RemoveTempo { 960 },
+        SetKey { 1920, Key { 11, 13 } }, RemoveKey { 1920 },
+    };
+    REQUIRE(operations.size() == std::variant_size_v<Operation> + 3);
+
+    for (const auto& operation : operations)
+    {
+        const auto read = files::operationFromJson(files::toJson(operation));
+        REQUIRE(std::holds_alternative<Operation>(read));
+        CHECK(written(std::get<Operation>(read)) == written(operation));
+    }
+}
+
+TEST_CASE("A file that is not a project, or from a newer CygnusX2, is refused with a reason", "[files]")
+{
+    TemporaryFolder temporary;
+    REQUIRE(temporary.folder.createDirectory());
+    const auto file = temporary.folder.getChildFile("project.json");
+
+    file.replaceWithText("{\"format\":\"something else\"}");
+    auto opened = files::open(temporary.folder);
+    REQUIRE(std::holds_alternative<Error>(opened));
+    CHECK(std::get<Error>(opened).code == "bad-file");
+
+    Project project;
+    auto json = files::toJson(project);
+    json.getDynamicObject()->setProperty("version", files::formatVersion + 1);
+    file.replaceWithText(juce::JSON::toString(json));
+    opened = files::open(temporary.folder);
+    REQUIRE(std::holds_alternative<Error>(opened));
+    CHECK(std::get<Error>(opened).code == "newer");
+
+    CHECK(std::get<Error>(files::open(temporary.folder.getChildFile("nowhere"))).code == "not-found");
+}
+
+TEST_CASE("A project whose busses feed each other is not opened", "[files]")
+{
+    Project project;
+    project.busses = { Bus { 1, "A", 0, Strip { 0.0, 0.0, false, false, Ref::bus(2), {} } },
+                       Bus { 2, "B", 0, Strip { 0.0, 0.0, false, false, Ref::bus(1), {} } } };
+    project.nextId = 3;
+    const auto read = files::projectFromJson(files::toJson(project));
+    REQUIRE(std::holds_alternative<Error>(read));
+    CHECK(std::get<Error>(read).message.find("comes back round") != std::string::npos);
+}

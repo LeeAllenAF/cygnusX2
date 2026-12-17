@@ -17,7 +17,10 @@ from this file when it is done.
 - [The agent port](proposals/agent-port.md): a review of Junk Synth's and the options for CygnusX2's.
 
 Both were answered on 2026-12-17; their "Decided" sections say what. Still open: how precise live timing must be, and
-whether the port comes before the interface. Next, on the person's word: step 1 of the core's order of work.
+whether the port comes before the interface.
+
+Step 1 of the core's order of work (the model, time, operations and undo, the log, saving) was built on 2026-12-17 on the
+branch `core-model`: see [the core model](rules/core-model.md). Next, on the person's word: step 2, the engine.
 
 ## 1. The CI, not started
 

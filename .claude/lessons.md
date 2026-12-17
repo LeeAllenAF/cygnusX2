@@ -11,6 +11,17 @@ Add an entry when something cost you time that a document or a tool could have s
 what would have saved the time. Reviewers fold each entry into the right document or tool and then delete it, so this
 stays short.
 
+### 2026-12-17: `apply(project, operation)` called `std::apply`
+
+An `Operation` is a `std::variant`, so argument-dependent lookup also finds `std::apply`, which won overload resolution
+whenever the argument was not exactly `const Operation&`. The errors pointed deep into `<tuple>`. The function is now
+`applyTo`. Any free function taking a standard type should avoid the names of standard algorithms.
+
+### 2026-12-17: Raw strings inside Catch2 checks do not compile with MSVC
+
+`CHECK(x == R"(...)")` failed with "illegal escape sequence": MSVC's preprocessor mangles a raw string when a macro turns its
+argument into text. Put the raw string in a variable first.
+
 ### 2026-12-17: A Debug build folder is 821 MB
 
 Most of it is JUCE's debug information. A worktree with a Debug build costs about 1 GB of a disk that had 24 GB free.

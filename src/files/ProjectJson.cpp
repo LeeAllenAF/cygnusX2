@@ -1,0 +1,536 @@
+#include "files/ProjectFiles.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace cygnus::files {
+
+namespace {
+
+constexpr const char* formatName = "cygnusx2-project";
+
+// Reading stops at the first thing wrong. Inside this file that is an exception; at its edge it becomes an Error.
+struct Bad
+{
+    Error error;
+};
+
+[[noreturn]] void bad(std::string message)
+{
+    throw Bad { { "bad-file", std::move(message) } };
+}
+
+juce::String text(std::string_view from)
+{
+    return juce::String::fromUTF8(from.data(), static_cast<int>(from.size()));
+}
+
+class Object
+{
+public:
+    Object& set(const char* key, const juce::var& value)
+    {
+        object_->setProperty(key, value);
+        return *this;
+    }
+
+    operator juce::var() const { return juce::var(object_.get()); }
+
+private:
+    juce::DynamicObject::Ptr object_ { new juce::DynamicObject() };
+};
+
+juce::var whole(std::int64_t value)
+{
+    return juce::var(static_cast<juce::int64>(value));
+}
+
+juce::var refText(Ref ref)
+{
+    return text(toText(ref));
+}
+
+juce::var idOrNull(Kind kind, std::uint64_t id)
+{
+    return id == 0 ? juce::var() : refText({ kind, id });
+}
+
+juce::var valueJson(const Value& value)
+{
+    if (const auto* flag = std::get_if<bool>(&value))
+        return *flag;
+    if (const auto* count = std::get_if<std::int64_t>(&value))
+        return whole(*count);
+    if (const auto* number = std::get_if<double>(&value))
+        return *number;
+    return text(std::get<std::string>(value));
+}
+
+// Reading fields.
+
+const juce::var& need(const juce::var& object, const char* key)
+{
+    const auto& found = object[key];
+    if (found.isVoid())
+        bad(std::string { "\"" } + key + "\" is missing.");
+    return found;
+}
+
+std::string readText(const juce::var& object, const char* key)
+{
+    const auto& found = need(object, key);
+    if (!found.isString())
+        bad(std::string { "\"" } + key + "\" should be text.");
+    return found.toString().toStdString();
+}
+
+std::string readTextOr(const juce::var& object, const char* key, std::string fallback)
+{
+    return object[key].isVoid() ? fallback : readText(object, key);
+}
+
+std::int64_t readWhole(const juce::var& object, const char* key)
+{
+    const auto& found = need(object, key);
+    if (found.isInt() || found.isInt64())
+        return static_cast<juce::int64>(found);
+    if (found.isDouble() && static_cast<double>(found) == std::floor(static_cast<double>(found)))
+        return static_cast<juce::int64>(static_cast<double>(found));
+    bad(std::string { "\"" } + key + "\" should be a whole number.");
+}
+
+std::int64_t readWholeOr(const juce::var& object, const char* key, std::int64_t fallback)
+{
+    return object[key].isVoid() ? fallback : readWhole(object, key);
+}
+
+int readIndexOr(const juce::var& object, const char* key, int fallback)
+{
+    return static_cast<int>(std::clamp<std::int64_t>(readWholeOr(object, key, fallback), -1, std::numeric_limits<int>::max()));
+}
+
+double readNumber(const juce::var& object, const char* key)
+{
+    const auto& found = need(object, key);
+    if (!(found.isInt() || found.isInt64() || found.isDouble()))
+        bad(std::string { "\"" } + key + "\" should be a number.");
+    return static_cast<double>(found);
+}
+
+bool readFlag(const juce::var& object, const char* key)
+{
+    const auto& found = need(object, key);
+    if (!found.isBool())
+        bad(std::string { "\"" } + key + "\" should be true or false.");
+    return static_cast<bool>(found);
+}
+
+Ref readRef(const juce::var& object, const char* key)
+{
+    const auto written = readText(object, key);
+    const auto ref = refFromText(written);
+    if (!ref)
+        bad(std::string { "\"" } + key + "\" should name something, such as \"track:3\", not \"" + written + "\".");
+    return *ref;
+}
+
+std::uint64_t readId(const juce::var& object, const char* key, Kind kind)
+{
+    const auto ref = readRef(object, key);
+    if (ref.kind != kind)
+        bad(std::string { "\"" } + key + "\" should name a " + std::string { nameOf(kind) } + ".");
+    return ref.id;
+}
+
+std::uint64_t readIdOrNone(const juce::var& object, const char* key, Kind kind)
+{
+    return object[key].isVoid() ? 0 : readId(object, key, kind);
+}
+
+const juce::Array<juce::var>& readList(const juce::var& object, const char* key)
+{
+    const auto* list = need(object, key).getArray();
+    if (list == nullptr)
+        bad(std::string { "\"" } + key + "\" should be a list.");
+    return *list;
+}
+
+Value readValue(const juce::var& object, const char* key)
+{
+    const auto& found = need(object, key);
+    if (found.isBool())
+        return static_cast<bool>(found);
+    if (found.isInt() || found.isInt64())
+        return static_cast<std::int64_t>(static_cast<juce::int64>(found));
+    if (found.isDouble())
+        return static_cast<double>(found);
+    if (found.isString())
+        return found.toString().toStdString();
+    bad(std::string { "\"" } + key + "\" should be text, a number, or true or false.");
+}
+
+TrackKind readTrackKind(const juce::var& object)
+{
+    const auto written = readText(object, "kind");
+    const auto kind = trackKindCalled(written);
+    if (!kind)
+        bad("\"" + written + "\" is not a kind of track.");
+    return *kind;
+}
+
+Key readKey(const juce::var& object)
+{
+    Key key;
+    key.root = static_cast<int>(readWhole(object, "root"));
+    const auto scale = scaleCalled(readText(object, "scale"));
+    if (!scale)
+        bad("\"" + readText(object, "scale") + "\" is not a scale.");
+    key.scale = *scale;
+    return key;
+}
+
+// The things of a project.
+
+juce::var stripJson(const Strip& strip)
+{
+    juce::Array<juce::var> sends;
+    for (const auto& send : strip.sends)
+        sends.add(Object().set("bus", refText(Ref::bus(send.bus))).set("level", send.levelDb).set("preFader", send.preFader));
+    return Object()
+        .set("level", strip.levelDb)
+        .set("pan", strip.pan)
+        .set("mute", strip.mute)
+        .set("solo", strip.solo)
+        .set("output", refText(strip.output))
+        .set("sends", sends);
+}
+
+Strip readStrip(const juce::var& object)
+{
+    Strip strip;
+    strip.levelDb = readNumber(object, "level");
+    strip.pan = readNumber(object, "pan");
+    strip.mute = readFlag(object, "mute");
+    strip.solo = readFlag(object, "solo");
+    strip.output = readRef(object, "output");
+    for (const auto& send : readList(object, "sends"))
+        strip.sends.push_back({ readId(send, "bus", Kind::bus), readNumber(send, "level"), readFlag(send, "preFader") });
+    return strip;
+}
+
+juce::var trackJson(const Track& track)
+{
+    return Object()
+        .set("id", refText(Ref::track(track.id)))
+        .set("kind", text(nameOf(track.kind)))
+        .set("name", text(track.name))
+        .set("colour", whole(track.colour))
+        .set("group", idOrNull(Kind::group, track.group))
+        .set("strip", stripJson(track.strip));
+}
+
+Track readTrack(const juce::var& object)
+{
+    Track track;
+    track.id = readId(object, "id", Kind::track);
+    track.kind = readTrackKind(object);
+    track.name = readText(object, "name");
+    track.colour = static_cast<std::uint32_t>(readWhole(object, "colour") & 0xFFFFFF);
+    track.group = readIdOrNone(object, "group", Kind::group);
+    track.strip = readStrip(need(object, "strip"));
+    return track;
+}
+
+juce::var groupJson(const Group& group)
+{
+    return Object()
+        .set("id", refText(Ref::group(group.id)))
+        .set("name", text(group.name))
+        .set("colour", whole(group.colour))
+        .set("parent", idOrNull(Kind::group, group.parent))
+        .set("folded", group.folded);
+}
+
+Group readGroup(const juce::var& object)
+{
+    Group group;
+    group.id = readId(object, "id", Kind::group);
+    group.name = readText(object, "name");
+    group.colour = static_cast<std::uint32_t>(readWhole(object, "colour") & 0xFFFFFF);
+    group.parent = readIdOrNone(object, "parent", Kind::group);
+    group.folded = readFlag(object, "folded");
+    return group;
+}
+
+juce::var busJson(const Bus& bus)
+{
+    return Object()
+        .set("id", refText(Ref::bus(bus.id)))
+        .set("name", text(bus.name))
+        .set("colour", whole(bus.colour))
+        .set("strip", stripJson(bus.strip));
+}
+
+Bus readBus(const juce::var& object)
+{
+    Bus bus;
+    bus.id = readId(object, "id", Kind::bus);
+    bus.name = readText(object, "name");
+    bus.colour = static_cast<std::uint32_t>(readWhole(object, "colour") & 0xFFFFFF);
+    bus.strip = readStrip(need(object, "strip"));
+    return bus;
+}
+
+// A file written by hand, or by a version with a fault, may not hold together. What can be mended is mended; what cannot
+// is refused rather than played.
+void checkProject(Project& project)
+{
+    std::vector<std::uint64_t> ids;
+    for (const auto& track : project.tracks)
+        ids.push_back(track.id);
+    for (const auto& group : project.groups)
+        ids.push_back(group.id);
+    for (const auto& bus : project.busses)
+        ids.push_back(bus.id);
+    std::sort(ids.begin(), ids.end());
+    if (std::adjacent_find(ids.begin(), ids.end()) != ids.end())
+        bad("Two things share an id.");
+    if (!ids.empty())
+        project.nextId = std::max(project.nextId, ids.back() + 1);
+
+    const auto mend = [&](Strip& strip) {
+        if (strip.output.kind != Kind::master && (strip.output.kind != Kind::bus || project.bus(strip.output.id) == nullptr))
+            strip.output = Ref::master();
+        std::erase_if(strip.sends, [&](const Send& send) { return project.bus(send.bus) == nullptr; });
+    };
+    for (auto& track : project.tracks)
+    {
+        if (track.group != 0 && project.group(track.group) == nullptr)
+            track.group = 0;
+        mend(track.strip);
+    }
+    for (auto& bus : project.busses)
+    {
+        mend(bus.strip);
+        const auto loops = (bus.strip.output.kind == Kind::bus && project.reaches(bus.strip.output.id, bus.id))
+                           || std::any_of(bus.strip.sends.begin(), bus.strip.sends.end(), [&](const Send& send) { return project.reaches(send.bus, bus.id); });
+        if (loops)
+            bad("Sound from " + toText(Ref::bus(bus.id)) + " comes back round to it.");
+    }
+    for (auto& group : project.groups)
+    {
+        if (group.parent != 0 && project.group(group.parent) == nullptr)
+            group.parent = 0;
+        if (group.parent != 0 && project.within(group.parent, group.id))
+            bad(toText(Ref::group(group.id)) + " is inside itself.");
+    }
+}
+
+Project readProject(const juce::var& json)
+{
+    if (!json.isObject() || json["format"].toString() != formatName)
+        bad("This is not a CygnusX2 project.");
+    const auto version = readWhole(json, "version");
+    if (version > formatVersion)
+        throw Bad { { "newer", "This project was saved by a newer CygnusX2. Update CygnusX2 to open it." } };
+    if (version < 1)
+        bad("The project's version is not one there has been.");
+
+    Project project;
+    project.name = readText(json, "name");
+    project.nextId = static_cast<std::uint64_t>(std::max<std::int64_t>(readWhole(json, "nextId"), 1));
+
+    const auto& time = need(json, "time");
+    for (const auto& change : readList(time, "meters"))
+    {
+        const Meter meter { static_cast<int>(readWhole(change, "beats")), static_cast<int>(readWhole(change, "unit")) };
+        if (!meter.valid())
+            bad("A meter of " + std::to_string(meter.beats) + "/" + std::to_string(meter.unit) + " is not one CygnusX2 knows.");
+        project.time.meters.set(std::max<std::int64_t>(readWhole(change, "bar"), 0), meter);
+    }
+    for (const auto& change : readList(time, "tempos"))
+        project.time.tempos.set(std::max<Ticks>(readWhole(change, "at"), 0),
+                                std::clamp(readNumber(change, "bpm"), TempoMap::slowest, TempoMap::fastest));
+    for (const auto& change : readList(time, "keys"))
+    {
+        const auto key = readKey(change);
+        if (!key.valid())
+            bad("A key's root is from 0, C, to 11, B.");
+        project.time.keys.set(std::max<Ticks>(readWhole(change, "at"), 0), key);
+    }
+
+    for (const auto& group : readList(json, "groups"))
+        project.groups.push_back(readGroup(group));
+    for (const auto& track : readList(json, "tracks"))
+        project.tracks.push_back(readTrack(track));
+    for (const auto& bus : readList(json, "busses"))
+        project.busses.push_back(readBus(bus));
+    project.master.levelDb = readNumber(need(json, "master"), "level");
+
+    checkProject(project);
+    return project;
+}
+
+struct OperationWriter
+{
+    juce::var operator()(const AddTrack& op) const
+    {
+        return named(op).set("id", idOrNull(Kind::track, op.id)).set("kind", text(nameOf(op.kind))).set("index", op.index).set("name", text(op.name));
+    }
+    juce::var operator()(const RemoveTrack& op) const { return named(op).set("id", refText(Ref::track(op.id))); }
+    juce::var operator()(const RestoreTrack& op) const { return named(op).set("track", trackJson(op.track)).set("index", op.index); }
+    juce::var operator()(const MoveTrack& op) const { return named(op).set("id", refText(Ref::track(op.id))).set("index", op.index); }
+    juce::var operator()(const AddGroup& op) const
+    {
+        return named(op).set("id", idOrNull(Kind::group, op.id)).set("name", text(op.name)).set("parent", idOrNull(Kind::group, op.parent));
+    }
+    juce::var operator()(const RemoveGroup& op) const { return named(op).set("id", refText(Ref::group(op.id))); }
+    juce::var operator()(const RestoreGroup& op) const { return named(op).set("group", groupJson(op.group)).set("index", op.index); }
+    juce::var operator()(const AddBus& op) const
+    {
+        return named(op).set("id", idOrNull(Kind::bus, op.id)).set("index", op.index).set("name", text(op.name));
+    }
+    juce::var operator()(const RemoveBus& op) const { return named(op).set("id", refText(Ref::bus(op.id))); }
+    juce::var operator()(const RestoreBus& op) const { return named(op).set("bus", busJson(op.bus)).set("index", op.index); }
+    juce::var operator()(const Set& op) const
+    {
+        return named(op).set("target", refText(op.target)).set("property", text(op.property)).set("value", valueJson(op.value));
+    }
+    juce::var operator()(const SetOutput& op) const { return named(op).set("strip", refText(op.strip)).set("to", refText(op.to)); }
+    juce::var operator()(const SetSend& op) const
+    {
+        return named(op).set("strip", refText(op.strip)).set("bus", refText(Ref::bus(op.bus))).set("level", op.levelDb).set("preFader", op.preFader);
+    }
+    juce::var operator()(const RemoveSend& op) const { return named(op).set("strip", refText(op.strip)).set("bus", refText(Ref::bus(op.bus))); }
+    juce::var operator()(const SetMeter& op) const { return named(op).set("bar", whole(op.bar)).set("beats", op.meter.beats).set("unit", op.meter.unit); }
+    juce::var operator()(const RemoveMeter& op) const { return named(op).set("bar", whole(op.bar)); }
+    juce::var operator()(const SetTempo& op) const { return named(op).set("at", whole(op.at)).set("bpm", op.bpm); }
+    juce::var operator()(const RemoveTempo& op) const { return named(op).set("at", whole(op.at)); }
+    juce::var operator()(const SetKey& op) const
+    {
+        return named(op).set("at", whole(op.at)).set("root", op.key.root).set("scale", text(scales()[static_cast<std::size_t>(op.key.scale)].id));
+    }
+    juce::var operator()(const RemoveKey& op) const { return named(op).set("at", whole(op.at)); }
+
+    template <typename Op>
+    static Object named(const Op& op)
+    {
+        Object object;
+        object.set("op", text(operationName(Operation { op })));
+        return object;
+    }
+};
+
+Operation readOperation(const juce::var& json)
+{
+    if (!json.isObject())
+        bad("An operation is a JSON object.");
+    const auto name = readText(json, "op");
+    if (name == "add-track")
+        return AddTrack { readIdOrNone(json, "id", Kind::track), readTrackKind(json), readIndexOr(json, "index", -1), readTextOr(json, "name", {}) };
+    if (name == "remove-track")
+        return RemoveTrack { readId(json, "id", Kind::track) };
+    if (name == "restore-track")
+        return RestoreTrack { readTrack(need(json, "track")), readIndexOr(json, "index", -1) };
+    if (name == "move-track")
+        return MoveTrack { readId(json, "id", Kind::track), static_cast<int>(readWhole(json, "index")) };
+    if (name == "add-group")
+        return AddGroup { readIdOrNone(json, "id", Kind::group), readTextOr(json, "name", {}), readIdOrNone(json, "parent", Kind::group) };
+    if (name == "remove-group")
+        return RemoveGroup { readId(json, "id", Kind::group) };
+    if (name == "restore-group")
+        return RestoreGroup { readGroup(need(json, "group")), readIndexOr(json, "index", -1) };
+    if (name == "add-bus")
+        return AddBus { readIdOrNone(json, "id", Kind::bus), readIndexOr(json, "index", -1), readTextOr(json, "name", {}) };
+    if (name == "remove-bus")
+        return RemoveBus { readId(json, "id", Kind::bus) };
+    if (name == "restore-bus")
+        return RestoreBus { readBus(need(json, "bus")), readIndexOr(json, "index", -1) };
+    if (name == "set")
+        return Set { readRef(json, "target"), readText(json, "property"), readValue(json, "value") };
+    if (name == "set-output")
+        return SetOutput { readRef(json, "strip"), readRef(json, "to") };
+    if (name == "set-send")
+        return SetSend { readRef(json, "strip"), readId(json, "bus", Kind::bus), readNumber(json, "level"), readFlag(json, "preFader") };
+    if (name == "remove-send")
+        return RemoveSend { readRef(json, "strip"), readId(json, "bus", Kind::bus) };
+    if (name == "set-meter")
+        return SetMeter { readWhole(json, "bar"), { static_cast<int>(readWhole(json, "beats")), static_cast<int>(readWhole(json, "unit")) } };
+    if (name == "remove-meter")
+        return RemoveMeter { readWhole(json, "bar") };
+    if (name == "set-tempo")
+        return SetTempo { readWhole(json, "at"), readNumber(json, "bpm") };
+    if (name == "remove-tempo")
+        return RemoveTempo { readWhole(json, "at") };
+    if (name == "set-key")
+        return SetKey { readWhole(json, "at"), readKey(json) };
+    if (name == "remove-key")
+        return RemoveKey { readWhole(json, "at") };
+    bad("\"" + name + "\" is not an operation.");
+}
+
+} // namespace
+
+juce::var toJson(const Project& project)
+{
+    juce::Array<juce::var> meters, tempos, keys, groups, tracks, busses;
+    for (const auto& change : project.time.meters.list())
+        meters.add(Object().set("bar", whole(change.at)).set("beats", change.value.beats).set("unit", change.value.unit));
+    for (const auto& change : project.time.tempos.list())
+        tempos.add(Object().set("at", whole(change.at)).set("bpm", change.value));
+    for (const auto& change : project.time.keys.list())
+    {
+        Object key;
+        key.set("at", whole(change.at)).set("root", change.value.root).set("scale", text(scales()[static_cast<std::size_t>(change.value.scale)].id));
+        keys.add(key);
+    }
+    for (const auto& group : project.groups)
+        groups.add(groupJson(group));
+    for (const auto& track : project.tracks)
+        tracks.add(trackJson(track));
+    for (const auto& bus : project.busses)
+        busses.add(busJson(bus));
+
+    return Object()
+        .set("format", formatName)
+        .set("version", formatVersion)
+        .set("name", text(project.name))
+        .set("nextId", whole(static_cast<std::int64_t>(project.nextId)))
+        .set("time", Object().set("meters", meters).set("tempos", tempos).set("keys", keys))
+        .set("groups", groups)
+        .set("tracks", tracks)
+        .set("busses", busses)
+        .set("master", Object().set("level", project.master.levelDb));
+}
+
+std::variant<Project, Error> projectFromJson(const juce::var& json)
+{
+    try
+    {
+        return readProject(json);
+    }
+    catch (const Bad& problem)
+    {
+        return problem.error;
+    }
+}
+
+juce::var toJson(const Operation& operation)
+{
+    return std::visit(OperationWriter {}, operation);
+}
+
+std::variant<Operation, Error> operationFromJson(const juce::var& json)
+{
+    try
+    {
+        return readOperation(json);
+    }
+    catch (const Bad& problem)
+    {
+        return problem.error;
+    }
+}
+
+} // namespace cygnus::files
