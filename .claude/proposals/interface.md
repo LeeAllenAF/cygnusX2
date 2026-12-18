@@ -103,7 +103,7 @@ Its chip in the title bar shows its state; hold T or the chip's Talk to speak. W
 moves it; a turn in progress shows what it is writing with a dashed blue edge, and Stop keeps what is done while Undo turn
 takes the whole turn back. It asks before touching what the person armed or chose, in a blue card. The activity list holds
 every turn, the person's steps between them, and an undo for each. Turns and their undo rest on `History`; asks, Stop
-and Talk are new work for the backend ([what it needs](interface-build.md#what-it-needs-from-the-backend)).
+and Talk are new work for the backend ([what it needs](interface-build.md#what-it-still-needs-from-the-backend)).
 
 ## Open
 
