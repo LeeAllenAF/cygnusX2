@@ -110,7 +110,8 @@ and Talk are new work for the backend ([what it needs](interface-build.md#what-i
 Nothing blocks building the frame and the views. For the person, when it comes to it:
 
 - Whether the drag area is enough, or the project name's key should stop dragging (chosen: it drags).
-- Each module's page once `modules.md` settles which readings it publishes.
+- The modules' panes are written in [the screens](interface-screens.md#the-modules-panes-written-not-drawn) but not
+  drawn; draw them once their sounds are confirmed by ear.
 
-Not designed yet, on purpose: automation lanes (with the talk about instruments and effects), choosing between takes, a
-light theme, macOS's menu bar, and the export dialog.
+Not designed yet, on purpose: macros, choosing between takes, a light theme, macOS's menu bar, and the export dialog.
+Automation lanes are written, not drawn.

@@ -85,3 +85,27 @@ Devices, Interface, Agent port, Files & logs, About. It stays open while playing
 - *Keyboard shortcuts*: opened with ?, in groups; keys drawn as caps.
 - *Audio device lost*: play stops and nothing is lost; meters go dark and measurements read "—"; the focus line says so in
   orange with Retry and Choose another. Load over 80% uses the same place, with a Buffer… key.
+
+## The modules' panes (written, not drawn)
+
+The instruments and effects of version 1 (`.claude/proposals/modules.md` on the branch `v1`) get their panes from the
+catalog as [building it](interface-build.md#panes-drawn-from-the-catalog) says. What each adds:
+
+- **Synth:** groups as panels (oscillators, filter, envelopes, routes); the filter's curve and the amp envelope's shape as
+  pictures; routes are repeated settings, drawn as rows (source, destination, amount) with a + key for the next.
+- **Sampler and slicer:** the sample's waveform across the pane with its start, loop points and end in cyan; a slicer's
+  slices as cyan lines from its table, each with gain and pan below; CHOP TO NOTES makes a clip of notes in one step.
+- **Kit:** the 16 pads as a 4×4 grid of keys at the left (green when one sounds, the chosen one cyan), the chosen pad's
+  drum or sample, envelope, filter, choke group and output beside it.
+- **Delay and reverb:** time with sync keys, feedback, the filters in the feedback, ping-pong; the taps as a picture; a
+  THROW key that opens `input` for as long as it is held; trails when switched off.
+- **Movement:** an LFO's or step sequencer's shape as its picture, a dot riding it in orange; the follower's level as a
+  meter; filter, drive, chorus, phaser, tremolo, auto-pan and width as panels with their curves where they have one.
+- **Dynamics:** the transient shaper's waveform with its gain over it; the compressor's gain-reduction trace and meter;
+  the EQ's spectrum under its curve, with a handle per band in cyan; the limiter's ceiling in dBTP; the ducker's key or
+  beat; the clipper's and gate's thresholds as lines on the level.
+- **Utility and tuner:** the tuner as a large readout and a needle-like bar centred on the note.
+- **The note chain:** arpeggiator and scale as small panels before the instrument's, joined by an arrow.
+- **Automation lanes:** a fold-out under a track's row in Song, 34 px, one lane per setting, its points and line in cyan as
+  a hand drew them (blue if the bandmate did); in a clip, below the note editor's velocity. While a lane plays, the setting
+  it moves is orange in its pane.

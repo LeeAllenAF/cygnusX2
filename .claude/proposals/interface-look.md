@@ -68,10 +68,13 @@ replace them.) Only ever a thin edge (3 or 4 px), never a fill and never a glow.
 | Clip key | the slot less 2 px all round, 27 high | raised, the track's colour as a 3 px left edge; an empty slot is a recessed hole |
 | Region | the lane less 3 px top and bottom | as a clip key; audio shows its waveform; dimmed to 35% when a clip has the track |
 | Note | 11 high in 13 px rows | filled in the colour of who wrote it, with a glow; the selected one has a text-coloured outline |
-| Knob | 44 to 56 across | an arc from −135° to +135°: the track in line colour, the value in its setter's colour, a moved stretch in orange; a raised cap with a pointer |
+| Knob | 44 to 56 across | an arc from −135° to +135°: the track in line colour, the value in its setter's colour, a moved stretch in orange; a raised cap with a pointer. A centred setting's arc starts at the top and goes either way |
+| Power key | 16×16, round | in a block's and a pane's title: lit cyan while the effect is on; off, the block fades to 50% |
 | Fader | slot 6 wide; cap 32×16 | a metal cap with a 2 px line in its setter's colour; meters 5 wide beside it, green, then orange near the top, red when too loud |
 | Grid block | to fit, radius 4 | raised, its name as a label, values in cyan; ports as dots, modulation ports as orange rings |
-| Cable | 2 px | sound in `#8a8d93`; a send in `#5a5c61`; modulation dashed orange |
+| Cable | 2 px | sound in `#8a8d93`; a send in `#5a5c61`; modulation dashed orange, with its depth on a small orange handle at its middle |
+| Picture | a well beside the knobs | drawn from a block's numbers: what was set in cyan (or blue), what moves by itself in orange, what is measured in text colour or quiet |
+| Clip light | 8×8 at the top of the master's meter | red and glowing while the device output is held at 0 dBFS; a click clears it |
 | Menu | rows 28 | panel, 1 px line, radius 6, shadow; shortcuts at the right in quiet |
 | Dialog, window | to fit | panel, 1 px line, radius 8, shadow `0 12px 40px` at 60%; the app behind dims |
 
