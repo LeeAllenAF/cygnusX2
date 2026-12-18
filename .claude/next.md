@@ -2,7 +2,7 @@
 name: next
 description: Work started but not finished, and gaps found, for the next agent to pick up - the CI, and what CygnusX2 lacks to work well in a Claude Project's cloud threads. Read when asked to continue, and before starting new work.
 context: development
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # Next
@@ -29,6 +29,15 @@ has yet to confirm, are listed in [the core proposal](proposals/core.md#chosen-w
 Next, on the person's word: the talk about instruments and effects (the catalog in `src/core/Catalog.cpp` is where each one
 is described, and its sound goes in `src/engine`), automation lanes with it, and the interface shell (step 5) once its
 design is agreed.
+
+## 0a. The music pages for playing agents
+
+On 2026-12-18 `docs/` gained pages on theory, writing, sound design, mixing and mastering, written for people and for agents
+that make music with them. A playing agent starts in the player's folder and gets only what the app installs from `play/`,
+which may not link outside itself, so it cannot read them yet. To decide with the person: install `docs/` beside `play/`,
+copy the music sections into `play/` at build time, or serve them through the agent port. Then point `play/README.md` at
+them. Also: when an instrument, effect or meter lands, the matching section README's "In CygnusX2 today" changes with it
+([user docs](rules/user-docs.md)).
 
 ## 1. The CI, not started
 

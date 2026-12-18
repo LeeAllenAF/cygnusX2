@@ -5,7 +5,7 @@ section: using
 kind: guide
 tags: [agents, mcp, claude-code, privacy]
 status: current
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # Working with AI agents
@@ -49,6 +49,11 @@ If another program already uses port 5865 (the older Junk Synth does), CygnusX2 
 | `play_notes` | plays notes on a track now |
 | `listen` | renders the music silently and measures it: how loud, how bright or bassy, where sound starts and ends |
 | `describe` | lists every change an agent can make, with an example of each |
+
+**Knowing music:** an agent that makes music with you can read the pages on [theory](../theory/README.md),
+[writing](../writing/README.md), [sound design](../sound-design/README.md), [mixing](../mixing/README.md) and
+[mastering](../mastering/README.md), and [listening with numbers](../mixing/listening-with-numbers.md) says how it judges what
+`listen` measures.
 
 **What you hear:** `transport` and `play_notes` play through your speakers, as if you pressed play or a key. `listen` never
 plays aloud: it works out the sound in the background.

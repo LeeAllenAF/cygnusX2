@@ -2,7 +2,7 @@
 name: lessons
 description: Short notes from agents about what cost them time or surprised them, for later agents to fold into the documents and tools. Add to it before you finish a change; read it when reviewing the way CygnusX2 is made.
 context: development
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # Lessons
@@ -10,6 +10,13 @@ updated: 2026-12-17
 Add an entry when something cost you time that a document or a tool could have saved, newest first. Say what happened and
 what would have saved the time. Reviewers fold each entry into the right document or tool and then delete it, so this
 stays short.
+
+### 2026-12-18: check_docs.py does not check anchors
+
+Writing the music pages in `docs/`, many links point at a heading (`mixing/space-and-depth.md#throws`). `check_docs.py`
+checks that the file exists but not the part after `#`, so a renamed heading breaks links silently. A short script that
+turned each heading into GitHub's anchor and compared found none broken this time. Adding that to `check_links` in
+`scripts/check_docs.py` would catch it for every page.
 
 ### 2026-12-17: A note due exactly on a sample landed one early
 
