@@ -28,7 +28,8 @@ every change.
   of it is answered, or `decided`. Once built, what they decide moves into the documents here; a decided design for
   something not yet built stays a proposal, as the spec to build from.
 - **`docs/`** is the documentation for people, and for the agents that make music with them: how to use the app, the
-  hardware, later music itself. It has its own frontmatter and rules: [user docs](user-docs.md).
+  hardware, and the craft of music: theory, writing, sound design, mixing,
+  mastering, genres and performance. It has its own frontmatter and rules: [user docs](user-docs.md).
 
 Link with plain markdown links, never `@` imports: an import loads at start and defeats the purpose. A document that grows
 past about 150 lines is split, and the parts linked.

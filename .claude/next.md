@@ -35,6 +35,16 @@ Next, on the person's word: the talk about instruments and effects (the catalog 
 is described, and its sound goes in `src/engine`), automation lanes with it, and the interface shell (step 5), whose
 design is agreed: [building it](proposals/interface-build.md#the-order-of-work) gives the order.
 
+## 0a. The music pages for playing agents
+
+On 2026-12-18 `docs/` gained pages on theory, writing, sound design, mixing, mastering, genres and performance, written for people and for agents
+that make music with them. A playing agent starts in the player's folder and gets only what the app installs from `play/`,
+which may not link outside itself, so it cannot read them yet. To decide with the person: install `docs/` beside `play/`,
+copy the music sections into `play/` at build time, or serve them through the agent port. Then point `play/README.md` at
+them. [Machine listening](../docs/mixing/machine-listening.md) proposes the measures `listen` should gain next, in order.
+Also: when an instrument, effect or meter lands, the matching section README's "In CygnusX2 today" changes with it
+([user docs](rules/user-docs.md)).
+
 ## 1. The CI, not started
 
 Agreed earlier: a workflow on pushes to main, on pull requests, and by hand.
