@@ -27,7 +27,8 @@ every change.
 - **`.claude/proposals/`** holds designs waiting for the person's word, with `status: proposed`. Once confirmed, what they
   decide moves into the documents here.
 - **`docs/`** is the documentation for people, and for the agents that make music with them: how to use the app, the
-  hardware, and the craft of music: theory, writing, sound design, mixing and mastering (genres and performance later). It has its own frontmatter and rules: [user docs](user-docs.md).
+  hardware, and the craft of music: theory, writing, sound design, mixing,
+  mastering, genres and performance. It has its own frontmatter and rules: [user docs](user-docs.md).
 
 Link with plain markdown links, never `@` imports: an import loads at start and defeats the purpose. A document that grows
 past about 150 lines is split, and the parts linked.

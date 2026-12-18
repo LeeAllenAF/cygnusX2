@@ -21,12 +21,12 @@ is for developers and lives elsewhere.
 | [hardware](hardware/README.md) | Working alone or with MIDI gear, describing your rig, and one page per device | started: five devices |
 | [using](using/README.md) | The manual: each page and feature of the app | started: trying the early app |
 | [theory](theory/README.md) | Notes, scales and keys, chords, rhythm and meter | started: three reference pages |
-| [writing](writing/README.md) | Composing: melody, harmony, groove, song forms, arranging, lyrics | started: six pages |
+| [writing](writing/README.md) | Composing: melody, harmony, groove, song forms, arranging, lyrics, emotion, borrowing and the law | started: eight pages |
 | [sound-design](sound-design/README.md) | Synthesis, shaping sounds, words for sounds, recipes, effects | started: five pages |
-| [mixing](mixing/README.md) | Audio engineering: recording, levels, EQ, dynamics, space, the low end, drums, workflow, listening with numbers | started: nine pages |
+| [mixing](mixing/README.md) | Audio engineering: recording, levels, EQ, dynamics, space, the low end, drums, workflow, listening with numbers, machine listening | started: ten pages |
 | [mastering](mastering/README.md) | Loudness, the master chain, delivering | started: three pages |
-| `genres` | What makes a style: tempo, rhythm, sound, structure | planned |
-| `performance` | Playing live, building a set, improvising with the bandmate | planned |
+| [genres](genres/README.md) | What makes a style: electronic and dance, beats, songs and bands, chillstep and glitch | started: three pages |
+| [performance](performance/README.md) | Improvising, playing with a person as a bandmate, live sets and looping, DJ craft | started: four pages |
 
 A section gets its folder and its README when its first page is written. A new section is added here and to the check
 (`SECTIONS` in `scripts/check_docs.py`).
@@ -64,6 +64,7 @@ label in the same change.
 | **[standard]** | In a published standard or specification (ITU, EBU, AES, ISO, MIDI), or plain arithmetic of physics | music and sound |
 | **[study]** | Found by research: a listening study, a count of songs. Its source is at the foot of the page | music and sound |
 | **[practice]** | What engineers, producers and teachers commonly write and do. A place to begin, not a law | music and sound |
+| **[law]** | A statute or court decision, as reported on the date given. Not legal advice | music and sound |
 | **[inferred]** | Our conclusion or arithmetic. Test it | both |
 
 More on the equipment labels under [how sure each fact is](hardware/README.md#how-sure-each-fact-is).
@@ -74,8 +75,9 @@ label. A label at the end of a paragraph or a table's lead-in covers what it int
 ## For agents that make music
 
 The pages on [theory](theory/README.md), [writing](writing/README.md), [sound design](sound-design/README.md),
-[mixing](mixing/README.md) and [mastering](mastering/README.md) are written so an agent playing with a person can work as a
-musician, producer and engineer would. Start with [writing](writing/README.md#writing-with-a-person) for how to work with a
+[mixing](mixing/README.md), [mastering](mastering/README.md), [genres](genres/README.md) and
+[performance](performance/README.md) are written so an agent playing with a person can work as a
+musician, producer and engineer would. Start with [playing with a person](performance/playing-with-a-person.md) for how to work with a
 person, and [listening with numbers](mixing/listening-with-numbers.md) for how to check a result through the agent port. They
 describe music in general; what CygnusX2 can do today is said in each section's first page. The app does not yet install
 them in the player's folder with the rest of what a playing agent reads: until it does, point the agent at this folder.

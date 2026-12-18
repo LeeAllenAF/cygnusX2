@@ -25,6 +25,7 @@ Making the sounds themselves is in [sound design](../sound-design/README.md); fi
 | [Drums](drums.md) | Where drums live, layering, compression, space, balance |
 | [Mix workflow](mix-workflow.md) | The order of work, references, fair comparisons, checks before calling it done |
 | [Listening with numbers](listening-with-numbers.md) | What CygnusX2's `listen` measures, and how to judge a mix from it |
+| [Machine listening](machine-listening.md) | What else a computer can hear (pitch, tempo, key, chords, width), how reliably, and what `listen` should measure next |
 
 ## The few ideas under all of it
 

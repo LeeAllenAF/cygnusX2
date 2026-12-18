@@ -22,6 +22,8 @@ The names and arithmetic are in [theory](../theory/README.md); how the parts are
 | [Song forms](song-forms.md) | Verse and chorus, AABA, the blues, the build and drop; how long each part lasts |
 | [Arranging](arranging.md) | Who plays where and when: register, density, energy over a whole song |
 | [Lyrics](lyrics.md) | Prosody, rhyme, the title and hook, point of view |
+| [Emotion and expectation](emotion-and-expectation.md) | Which cues make music sound happy, sad, scary or calm; how music moves people; chills |
+| [Borrowing and the law](borrowing-and-the-law.md) | What can be borrowed, sampling and clearance, AI and copyright, voices, and an agent's rules |
 
 ## The one idea: a surprise needs a clear frame
 
@@ -49,6 +51,7 @@ For an agent that writes with someone, as a bandmate:
 
 - **Name the rules in play, break one or two, keep the rest, and say which and why.** A person can then say "more of that"
   or "less", which is the fastest way to learn their taste.
+- **More on this** in [playing with a person](../performance/playing-with-a-person.md).
 - **Ask in music, not in words.** Two short versions to choose between teach more than a question about style.
 - **Offer a part, not a song.** A bass line under their chords, a counter-melody, a fill into the chorus. The person's idea
   stays the centre.
@@ -61,7 +64,7 @@ For an agent that writes with someone, as a bandmate:
 ## How sure
 
 These pages draw on listening studies and counts of songs (**[study]**), on what producers and teachers commonly write
-(**[practice]**), and on our own conclusions (**[inferred]**). The labels are explained on
+(**[practice]**), on court decisions and statutes (**[law]**), and on our own conclusions (**[inferred]**). The labels are explained on
 [the first page](../README.md#how-sure-a-fact-is). Research mostly used Western pop, rock, jazz and dance music: trust the
 shape of its findings more than its exact numbers.
 
