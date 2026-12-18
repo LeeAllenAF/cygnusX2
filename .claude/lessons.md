@@ -11,6 +11,21 @@ Add an entry when something cost you time that a document or a tool could have s
 what would have saved the time. Reviewers fold each entry into the right document or tool and then delete it, so this
 stays short.
 
+### 2026-12-17: A design canvas in Claude is private, and its editor rewrites its index
+
+The interface was drawn on a Design canvas in Claude, which only the person can open, so agents building it need the
+written spec in `.claude/proposals/interface*.md`, with every colour and size in words. The canvas's own editor
+rewrites `project/canvas.json` (keys sorted, `"v"` first, note sizes as numbers), and a publish that changes any line it
+rewrote is refused as undoing the person's edits: write the index in that same form, and read it again before each
+publish. Helpers that build boards from shared templates must build only their own, by name. Fold this into the rule
+document for `src/ui` when it is made, or drop it if the canvas is retired.
+
+### 2026-12-17: `check_docs.py` checks that a link's file exists, not its #anchor
+
+A link to `agent-port.md#what-matters-more-than-the-channel` passed the check, though no such heading exists; the
+docs-reviewer agent found it. A check that each `#anchor` matches a heading of the linked file would have saved a review
+round.
+
 ### 2026-12-17: A note due exactly on a sample landed one early
 
 The transport sums its position block after block, so tick 3840 or 1920 arrives as 3839.9999999 or 3840.0000001, and a

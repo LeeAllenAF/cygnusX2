@@ -16,8 +16,13 @@ from this file when it is done.
   the interface, and the order of work.
 - [The agent port](proposals/agent-port.md): a review of Junk Synth's and the options for CygnusX2's.
 
-Both were answered on 2026-12-17; their "Decided" sections say what. Still open: how precise live timing must be, and
-whether the port comes before the interface.
+Both were answered on 2026-12-17; their "Decided" sections say what. Still open: how precise live timing must be. (The
+port came before the interface.)
+
+**The interface was designed and approved on 2026-12-17:** [the interface](proposals/interface.md), with
+[its look](proposals/interface-look.md), [its screens](proposals/interface-screens.md) and
+[building it](proposals/interface-build.md), which lists what it still needs from the backend. The drawings are on a canvas
+in Claude that only the person can open; these documents are the spec.
 
 Steps 1 to 3 of the core's order of work (the model, the engine, audio) were built on 2026-12-17 and merged. The rest of
 the backend followed the same day on the branch `backend`, made of `controls` (a catalog of instruments and blocks, grids in
@@ -27,8 +32,8 @@ the project with the operations to edit them, settings), `clips` (clips and scen
 has yet to confirm, are listed in [the core proposal](proposals/core.md#chosen-while-building-2026-12-17).
 
 Next, on the person's word: the talk about instruments and effects (the catalog in `src/core/Catalog.cpp` is where each one
-is described, and its sound goes in `src/engine`), automation lanes with it, and the interface shell (step 5) once its
-design is agreed.
+is described, and its sound goes in `src/engine`), automation lanes with it, and the interface shell (step 5), whose
+design is agreed: [building it](proposals/interface-build.md#the-order-of-work) gives the order.
 
 ## 1. The CI, not started
 
