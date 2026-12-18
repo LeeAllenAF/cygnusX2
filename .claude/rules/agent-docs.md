@@ -24,8 +24,9 @@ every change.
 - **`.claude/skills/<name>/SKILL.md`** are procedures an agent carries out, such as making and removing a worktree.
 - **`.claude/agents/<name>.md`** are reviewers with narrow tools, run as subagents.
 - **`.claude/lessons.md`** collects what cost agents time, for reviewers to fold into the documents and tools.
-- **`.claude/proposals/`** holds designs waiting for the person's word, with `status: proposed`. Once confirmed, what they
-  decide moves into the documents here.
+- **`.claude/proposals/`** holds designs waiting for the person's word, with `status: proposed`, `partly-decided` once some
+  of it is answered, or `decided`. Once built, what they decide moves into the documents here; a decided design for
+  something not yet built stays a proposal, as the spec to build from.
 - **`docs/`** is the documentation for people, and for the agents that make music with them: how to use the app, the
   hardware, and the craft of music: theory, writing, sound design, mixing,
   mastering, genres and performance. It has its own frontmatter and rules: [user docs](user-docs.md).

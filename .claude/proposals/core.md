@@ -116,6 +116,8 @@ on it; they feed it (decided 2026-12-17).
 
 ## The interface
 
+**Designed and approved on 2026-12-17:** [the interface](interface.md). The brief it answers:
+
 To be designed from scratch, around the workflow, with these principles:
 
 1. **Content first.** One compact transport bar; the rest of the screen is the music.
@@ -173,6 +175,9 @@ The person's answers to this proposal's questions:
 5. **The smallest screen is 1280×720.**
 6. **The agent port:** MCP first, with plain HTTP and an event stream beside it, from one schema; no tokens or scopes in
    the first round. The alternatives weighed are in [agent-port.md](agent-port.md#other-ways-than-an-http-port).
+7. **The interface** was designed and approved the same day: [the interface](interface.md) and its companions.
+   Where they differ from "The interface" above, they win: one 40 px title bar holds the transport and the window's keys,
+   the smallest screen is 1280×720, and a track's menu also opens from a key beside its name.
 
 ## Chosen while building, 2026-12-17
 
