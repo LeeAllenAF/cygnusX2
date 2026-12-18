@@ -2,7 +2,7 @@
 name: next
 description: Work started but not finished, and gaps found, for the next agent to pick up - the CI, and what CygnusX2 lacks to work well in a Claude Project's cloud threads. Read when asked to continue, and before starting new work.
 context: development
-updated: 2026-12-18
+updated: 2026-12-17
 ---
 
 # Next

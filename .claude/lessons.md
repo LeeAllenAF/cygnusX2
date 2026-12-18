@@ -2,7 +2,7 @@
 name: lessons
 description: Short notes from agents about what cost them time or surprised them, for later agents to fold into the documents and tools. Add to it before you finish a change; read it when reviewing the way CygnusX2 is made.
 context: development
-updated: 2026-12-18
+updated: 2026-12-17
 ---
 
 # Lessons
@@ -91,3 +91,9 @@ compiled JUCE as junk-synth did.
 JUCE 9.0.7 as GitHub's generated `.tar.gz` came at a few KB/s and stalled, and a fresh shallow clone was as slow. Fetching
 only the difference into a local copy of JUCE 8 took 9 seconds. So `cmake/Dependencies.cmake` fetches by git tag rather than
 by archive and hash. Idea: pin by hash once there is a fast source to compute it from, and see how CI fares.
+
+### 2026-12-17: A cloud session dates its work in UTC
+
+The music pages came from a cloud session, where it was already 2026-12-18. It set `updated` to that date, and
+`check_docs.py` on this machine refused it as in the future, so the pull request could not pass here. Idea: let the check
+allow a day ahead, or have it compare dates in UTC.

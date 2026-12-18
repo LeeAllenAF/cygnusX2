@@ -6,7 +6,7 @@ paths:
   - "CLAUDE.md"
   - ".claude/**"
   - "scripts/check_docs.py"
-updated: 2026-12-18
+updated: 2026-12-17
 ---
 
 # The documents for agents

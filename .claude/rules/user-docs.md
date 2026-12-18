@@ -4,7 +4,7 @@ description: How the documentation for people in docs/ is organized and written 
 context: development
 paths:
   - "docs/**"
-updated: 2026-12-18
+updated: 2026-12-17
 ---
 
 # The documentation for people
